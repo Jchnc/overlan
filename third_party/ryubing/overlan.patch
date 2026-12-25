@@ -54,8 +54,8 @@ index 0000000..1424c0e
 +        public const int OffsetReading = 44;
 +
 +        /// <summary>The largest picture handed over; bigger game pictures are scaled down to fit.</summary>
-+        public const int MaxWidth = 1280;
-+        public const int MaxHeight = 720;
++        public const int MaxWidth = 1920;
++        public const int MaxHeight = 1080;
 +        public const int Slots = 4;
 +
 +        /// <summary>Control message, this side to Overlan Play: how pictures are handed over.</summary>

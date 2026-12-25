@@ -61,14 +61,14 @@ sys-locale.workspace = true
 # Anti-aliased drawing of the controller silhouettes of "Configurar mando"
 # (already built for the interface toolkit, so it adds nothing new).
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
+# The pictures debug mode keeps.
+png = "0.18"
 
 # Only the joystick is built, so SDL must not insist on X11 or Wayland headers.
 [target.'cfg(target_os = "linux")'.dependencies]
 sdl3-sys = { version = "0.7", default-features = false, features = ["sdl-unix-console-build"] }
 
 [dev-dependencies]
-# The overlay snapshot test writes PNGs for review.
-png = "0.18"
 # The route client is tested against the real protocol types and a fake
 # service on a private pipe.
 overlan-ipc.workspace = true
@@ -101,6 +101,8 @@ windows = { workspace = true, features = [
     "Win32_Media",
     "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_Security",

@@ -6,6 +6,8 @@
 //! one, waits behind "Details". The same box sums up what a drop of files
 //! came to when something was left out.
 
+use std::path::PathBuf;
+
 use iced::widget::{button as plain_button, column, container, row, space};
 use iced::{Alignment, Element, Length, Padding, Pixels};
 use overlan_ui::icon::Icon;
@@ -38,6 +40,8 @@ pub(crate) enum Fix {
     PickBios(Console),
     /// Put the Switch keys and firmware in place.
     SetUpSwitch,
+    /// Run the installer of the libraries Lichii needs.
+    InstallRuntime(PathBuf),
     /// Choose games to add to the library.
     AddGames,
     /// Start the game again, the same way.
@@ -50,7 +54,7 @@ impl Fix {
     /// The button's label.
     pub(crate) const fn label(&self) -> Key {
         match self {
-            Self::Install(_) => Key::FixInstall,
+            Self::Install(_) | Self::InstallRuntime(_) => Key::FixInstall,
             Self::PickBios(_) => Key::FixImportBios,
             Self::SetUpSwitch => Key::SwitchSetUp,
             Self::AddGames => Key::FixAddGame,

@@ -263,6 +263,16 @@ fn moving(address: &str) -> App {
 fn settings_scenes() -> Vec<Scene> {
     vec![
         scene("ws-settings", || at(Page::Network, None)),
+        scene("ws-settings-debug", || {
+            let mut app = at(Page::Diagnostics, Some(Item::Debug));
+            app.prefs.debug = true;
+            app
+        }),
+        scene("ws-settings-debug-es", || {
+            let mut app = at(Page::Diagnostics, Some(Item::Debug));
+            app.lang = Lang::Es;
+            app
+        }),
         scene("ws-settings-es", || {
             let mut app = at(Page::Network, None);
             app.lang = Lang::Es;
@@ -351,6 +361,8 @@ fn settings_scenes() -> Vec<Scene> {
         scene("ws-settings-consoles-switch", || {
             console(Console::Switch, |app| app.play.switch = switch::Status::default())
         }),
+        #[cfg(windows)]
+        scene("ws-settings-consoles-nsw2", || console(Console::Switch2, |_| {})),
         scene("ws-settings-consoles-switch-setup", || {
             console(Console::Switch, |app| {
                 app.play.switch = switch::Status::default();

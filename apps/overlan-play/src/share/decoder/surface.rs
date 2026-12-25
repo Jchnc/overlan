@@ -9,7 +9,7 @@
 #![allow(unsafe_code)]
 
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D, ID3D11VideoProcessorOutputView};
 
@@ -87,6 +87,7 @@ impl Pool {
         Ok(Some(Surface(Arc::new(Lease {
             image: Some(image),
             pool: self.clone(),
+            strip: OnceLock::new(),
         }))))
     }
 }
@@ -94,6 +95,8 @@ impl Pool {
 struct Lease {
     image: Option<Arc<Image>>,
     pool: Arc<Pool>,
+    /// Some of its pixels, when the window is to compare what it sees.
+    strip: OnceLock<Vec<u8>>,
 }
 
 impl Drop for Lease {
@@ -150,6 +153,15 @@ impl Surface {
 
     pub(crate) fn device(&self) -> &ID3D11Device {
         &self.0.pool.device
+    }
+
+    /// What the window should see in the strip it compares (see `watch`).
+    pub(super) fn strip(&self) -> Option<&[u8]> {
+        self.0.strip.get().map(Vec::as_slice)
+    }
+
+    pub(super) fn set_strip(&self, strip: Vec<u8>) {
+        let _ = self.0.strip.set(strip);
     }
 
     /// Tells textures apart (the same one comes back after it is freed).

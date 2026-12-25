@@ -397,6 +397,9 @@ catalog! {
     ChooseFiles => ("Choose files", "Elegir archivos"),
     AddGames => ("Add games", "Agregar juegos"),
     AddGamesTip => ("Copy games into your library. You can also drag them onto the window.", "Copia juegos a tu biblioteca. Tambi\u{e9}n puedes arrastrarlos a la ventana."),
+    AddGameFiles => ("Game files\u{2026}", "Archivos de juegos\u{2026}"),
+    AddGameFolder => ("Switch 2 folder\u{2026}", "Carpeta de Switch 2\u{2026}"),
+    AddGameFolderDialog => ("Choose the game's folder. It stays where it is.", "Elige la carpeta del juego. Se queda donde est\u{e1}."),
     AddGamesDialog => ("Choose the games to add", "Elige los juegos que quieres agregar"),
     DefaultGamesFolder => ("Games", "Juegos"),
     ImportChecking => ("Looking at the files\u{2026}", "Revisando los archivos\u{2026}"),
@@ -762,7 +765,7 @@ catalog! {
     SettingsGames => ("Games", "Juegos"),
     SettingsGamesText => ("Where your games are and how they play.", "D\u{f3}nde est\u{e1}n tus juegos y c\u{f3}mo se juegan."),
     CoversTitle => ("Covers", "Portadas"),
-    CoversText => ("Downloads each game's cover once from the open libretro collection. Only the game's name is sent.", "Descarga una vez la portada de cada juego de la colecci\u{f3}n abierta de libretro. Solo se env\u{ed}a el nombre del juego."),
+    CoversText => ("Downloads each game's cover once from the open libretro collection, or from Wikipedia for Switch games without an icon. Only the game's name is sent.", "Descarga una vez la portada de cada juego de la colecci\u{f3}n abierta de libretro, o de Wikipedia para los juegos de Switch sin icono. Solo se env\u{ed}a el nombre del juego."),
     SettingsInGame => ("During the game", "Durante la partida"),
     VolumeTitle => ("Volume", "Volumen"),
     VolumeText => ("For every console. It can also be changed in the game menu (Esc).", "Para todas las consolas. Tambi\u{e9}n se cambia en el men\u{fa} del juego (Esc)."),
@@ -872,6 +875,13 @@ catalog! {
     SwitchGameKeysTooOld => ("This game needs newer keys than yours. Dump them again from your Switch.", "Este juego necesita claves m\u{e1}s nuevas que las tuyas. S\u{e1}calas de nuevo de tu Switch."),
     SwitchGameUnreadable => ("Your keys do not open this game, or its file is damaged.", "Tus claves no abren este juego, o su archivo est\u{e1} da\u{f1}ado."),
     SwitchUpdateKeysTooOld => ("This game's update needs newer keys than yours. Dump them again from your Switch, or take the update out of your games folder.", "La actualizaci\u{f3}n de este juego necesita claves m\u{e1}s nuevas que las tuyas. S\u{e1}calas de nuevo de tu Switch o quita la actualizaci\u{f3}n de tu carpeta de juegos."),
+    EmulatorPickHelp => ("Which emulator opens this game; Overlan remembers it.\n+ **Ryubing** also lets friends join with their own copy, over local wireless.\n+ **Lichii** is newer: try it when a game has problems in Ryubing. It is experimental.\n! Each one keeps **its own saves**.", "Qu\u{e9} emulador abre este juego; Overlan lo recuerda.\n+ Con **Ryubing** tus amigos tambi\u{e9}n pueden unirse con su propia copia, por inal\u{e1}mbrico local.\n+ **Lichii** es m\u{e1}s nuevo: pru\u{e9}balo si un juego falla en Ryubing. Es experimental.\n! Cada uno guarda **sus propias partidas**."),
+    Switch2Experimental => ("Switch 2 support is experimental: some games do not start yet, or run slowly. Lichii, its emulator, needs a recent graphics card and at least 16 GB of memory.", "La compatibilidad con Switch 2 es experimental: algunos juegos a\u{fa}n no abren o van lentos. Lichii, su emulador, necesita una tarjeta gr\u{e1}fica reciente y al menos 16 GB de memoria."),
+    LichiiExperimental => ("Lichii is experimental and needs a recent graphics card. If the game has problems, go back to Ryubing.", "Lichii es experimental y necesita una tarjeta gr\u{e1}fica reciente. Si el juego tiene problemas, vuelve a Ryubing."),
+    LichiiRuntimeTitle => ("Lichii needs Microsoft's Visual C++ libraries", "Lichii necesita las bibliotecas Visual C++ de Microsoft"),
+    LichiiRuntimeText => ("This PC does not have them. Lichii brings Microsoft's installer: Windows asks for your permission, and it takes less than a minute. Then open the game again.", "Esta PC no las tiene. Lichii trae el instalador de Microsoft: Windows te pide permiso y tarda menos de un minuto. Despu\u{e9}s vuelve a abrir el juego."),
+    LichiiRuntimeRunning => ("Installing. Open the game again when it finishes.", "Instalando. Vuelve a abrir el juego cuando termine."),
+    LichiiRuntimeFailed => ("The installer could not be opened.", "No se pudo abrir el instalador."),
     ExtrasTitle => ("Updates and DLC", "Actualizaciones y DLC"),
     ExtrasNone => ("No updates or DLC", "Sin actualizaciones ni DLC"),
     ExtrasHowTo => ("Put the update and DLC files (.nsp) in your games folder: Overlan finds them and loads them with the game.", "Pon los archivos de actualizaci\u{f3}n y DLC (.nsp) en tu carpeta de juegos: Overlan los encuentra y los carga con el juego."),
@@ -989,8 +999,19 @@ catalog! {
     DiagSection => ("Diagnostics", "Diagn\u{f3}sticos"),
     DiagToggle => ("Send diagnostics to the network's owner", "Enviar diagn\u{f3}sticos al due\u{f1}o de la red"),
     DiagToggleHelp => (
-        "Overlan Play sends your network's owner a summary of each game and, if it crashes, a crash report, so they can fix problems. They hold numbers and errors, never your game, screen, voice or chats. They are sent when no game is running.",
-        "Overlan Play env\u{ed}a al due\u{f1}o de tu red un resumen de cada partida y, si falla, un informe del fallo, para que pueda arreglar problemas. Solo llevan n\u{fa}meros y errores, nunca tu juego, tu pantalla, tu voz ni tus chats. Se env\u{ed}an cuando no hay ninguna partida en curso."
+        "Overlan Play sends your network's owner a summary of each game and, if it crashes, a crash report, so they can fix problems. They hold numbers and errors, never your game, screen, voice or chats. They are sent when no game is running. While you watch a friend's game, that friend's PC notes how well the picture arrives here.",
+        "Overlan Play env\u{ed}a al due\u{f1}o de tu red un resumen de cada partida y, si falla, un informe del fallo, para que pueda arreglar problemas. Solo llevan n\u{fa}meros y errores, nunca tu juego, tu pantalla, tu voz ni tus chats. Se env\u{ed}an cuando no hay ninguna partida en curso. Mientras ves el juego de un amigo, su PC anota c\u{f3}mo de bien llega aqu\u{ed} la imagen."
+    ),
+    DebugToggle => ("Debug mode", "Modo de depuraci\u{f3}n"),
+    DebugText => (
+        "Collects more while you play, to find out why a game looks or runs badly.",
+        "Recoge m\u{e1}s datos mientras juegas, para averiguar por qu\u{e9} un juego se ve o va mal."
+    ),
+    DebugSave => ("Save debug file", "Guardar archivo"),
+    DebugSaved => ("The debug file is on your desktop", "El archivo est\u{e1} en tu escritorio"),
+    DebugHelp => (
+        "Turn it on, play for a minute or two where it looks bad, then save the debug file and send it to whoever helps you. It holds the logs of the last games, your game settings, the paths to your friends (with addresses) and a few pictures of the shared game. Nothing is sent by itself.",
+        "Act\u{ed}valo, juega uno o dos minutos donde se vea mal, guarda el archivo y m\u{e1}ndaselo a quien te ayude. Lleva los registros de las \u{fa}ltimas partidas, tus ajustes de juego, los caminos a tus amigos (con direcciones) y unas pocas im\u{e1}genes del juego compartido. Nada se env\u{ed}a por s\u{ed} solo."
     ),
     DiagNotice => (
         "Diagnostics are sent to your network's owner to fix problems.",

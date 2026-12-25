@@ -23,7 +23,7 @@ use super::{Item, Msg};
 use crate::i18n::Key;
 use crate::play::catalog::Console;
 use crate::play::settings::{Filter, Quality};
-use crate::screen::play::readiness;
+use crate::screen::play::game_readiness;
 
 /// Side of the covers in the inspector.
 const COVER: f32 = 72.0;
@@ -69,7 +69,7 @@ pub(super) fn groups<'a>(page: &Page<'a, '_>) -> Vec<Element<'a, Msg>> {
     });
     let filters = Console::ALL
         .into_iter()
-        .filter(|console| *console != Console::Switch)
+        .filter(|console| !console.is_switch())
         .map(|console| {
             Line::new(Item::Filter(Some(console)), console.name())
                 .control(filter_select(page, Some(console)))
@@ -269,7 +269,7 @@ fn folder_detail<'a>(page: &Page<'a, '_>) -> Detail<'a> {
     let games = &page.play.games;
     let ready = games
         .iter()
-        .filter(|game| readiness(page.play, game.console).1 == Key::StatusReady)
+        .filter(|game| game_readiness(page.play, game).1 == Key::StatusReady)
         .count();
     let summary = lang.tf(
         Key::LibrarySummary,

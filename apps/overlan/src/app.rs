@@ -48,7 +48,7 @@ use crate::screen::{self, Ctx, admin, chat, members, onboarding, palette, play, 
 use self::importing::ImportUpdate;
 use self::playing::{JoinError, PlayFound, RoomWatch, Running};
 pub(crate) use self::reporting::MAX_PROBLEM_CHARS;
-use self::switching::{SwitchFile, SwitchStartError};
+use self::switching::{SwitchFile, SwitchReady, SwitchStartError};
 
 /// How long a short toast stays visible.
 const TOAST_DURATION: Duration = Duration::from_millis(2800);
@@ -120,8 +120,9 @@ pub(crate) enum Message {
     SwitchSetUp(Box<switch::Status>, Result<Setup, SetupError>),
     /// The dialog for a Switch file closed.
     SwitchFilePicked(SwitchFile, Option<PathBuf>),
-    /// A Switch game was checked and Ryubing prepared (or not).
-    SwitchPrepared(Box<Game>, Way, Result<(), SwitchStartError>),
+    /// A Switch or Switch 2 game was checked and its emulator prepared (or
+    /// not).
+    SwitchPrepared(Box<Game>, Way, Result<SwitchReady, SwitchStartError>),
     /// The games folder was scanned (by which scan).
     LibraryScanned(u64, Vec<Game>),
     /// A game's cover was fetched (or it has none).
@@ -189,6 +190,8 @@ pub(crate) enum Message {
     QueueReport(Box<overlan_diag::Report>, bool),
     /// The folder for a saved report was picked (or the dialog closed).
     ReportFolder(Option<PathBuf>, String, String, Vec<u8>),
+    /// The debug file was written (`None`: it could not be).
+    DebugSaved(Option<PathBuf>),
     /// The one-time notice about diagnostics was read; `true` turns them off.
     DiagnosticsNotice(bool),
 }
@@ -619,6 +622,7 @@ impl App {
             Message::ReportRead(entry, read) => self.report_read(&entry, read),
             Message::QueueReport(report, asked) => self.queue_report(&report, asked),
             Message::ReportFolder(folder, id, json, dump) => self.write_report(folder, &id, &json, &dump),
+            Message::DebugSaved(path) => self.debug_saved(path.as_deref()),
             Message::DiagnosticsNotice(off) => {
                 self.prefs.diagnostics_noticed = true;
                 if off {
@@ -922,6 +926,12 @@ impl App {
                 self.save_prefs();
                 Task::none()
             }
+            Action::SetDebug(on) => {
+                self.prefs.debug = on;
+                self.save_prefs();
+                Task::none()
+            }
+            Action::SaveDebug(report) => self.save_debug(report),
             Action::SetCovers(on) => {
                 self.prefs.covers = on;
                 self.save_prefs();

@@ -1,5 +1,5 @@
 //! Whether a game is open on this PC (`overlan-play.exe`, alone or online,
-//! or Ryubing with a Switch game): an update must never close it.
+//! or Ryubing or Lichii with a Switch game): an update must never close it.
 
 #![allow(unsafe_code)]
 
@@ -8,9 +8,10 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 
-/// The programs a game runs in: the game player, and the Switch emulator
-/// the app starts on its own for a Switch game played with one's own copy.
-const GAME_EXES: [&str; 2] = ["overlan-play.exe", "Ryujinx.exe"];
+/// The programs a game runs in: the game player, and the Switch and Switch 2
+/// emulators the app starts on their own for a game played with one's own
+/// copy.
+const GAME_EXES: [&str; 3] = ["overlan-play.exe", "Ryujinx.exe", "lichii.exe"];
 
 /// Whether a game runs. When the programs cannot be listed, a game counts
 /// as open: better a late update than a closed game.

@@ -2115,6 +2115,29 @@ impl Receiver {
             ping_ms = ?self.ping_ms,
             "share viewer figures"
         );
+        if crate::debug::tells() {
+            let live = &self.live;
+            let text = format!(
+                "play={} size={:?} fps={:.1} mbps={:.2} shown={} missed={} rebuilt={} repaired={} lost={} \
+                 key_requests={} decode_ms={} decoder=\"{}\" gap_ms={} queued_ms={}{}",
+                env!("CARGO_PKG_VERSION"),
+                live.size,
+                live.fps,
+                live.mbps,
+                figures.shown,
+                counts.missed - before.missed,
+                counts.rebuilt - before.rebuilt,
+                counts.resent - before.resent,
+                counts.given_up - before.given_up,
+                figures.key_requests,
+                figures.decode.show(),
+                self.decoder.name(),
+                figures.gaps.show(),
+                self.queued_ms,
+                crate::debug::facts(),
+            );
+            self.send(&Packet::Note { text: &text });
+        }
         let audio = std::mem::take(&mut self.audio);
         if audio.packets > 0 {
             tracing::info!(

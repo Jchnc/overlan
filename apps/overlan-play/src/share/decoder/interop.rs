@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::core::Interface;
 
 use super::surface::{Image, Surface};
+use super::watch::{self, STRIP};
 
 /// `WGL_ACCESS_READ_ONLY_NV`: OpenGL only reads the textures.
 const ACCESS_READ_ONLY: u32 = 0;
@@ -44,6 +45,8 @@ pub(crate) struct Interop {
     unlock: Lock,
     entries: Vec<Entry>,
     locked: Option<*mut c_void>,
+    /// Old pictures seen.
+    old: u32,
 }
 
 impl std::fmt::Debug for Interop {
@@ -86,6 +89,7 @@ impl Interop {
                 unlock,
                 entries: Vec::new(),
                 locked: None,
+                old: 0,
             })
         }
     }
@@ -136,6 +140,34 @@ impl Interop {
         }
         self.locked = Some(handle);
         Ok(self.entries[at].gl)
+    }
+
+    /// Whether this driver goes on showing old pictures: OpenGL sees another
+    /// one than `surface`, which is bound and attached to the framebuffer to
+    /// read from, and not for the first time.
+    pub(crate) fn shows_old(&mut self, gl: &glow::Context, surface: &Surface) -> bool {
+        let Some(expected) = surface.strip() else {
+            return false;
+        };
+        let (width, height) = surface.size();
+        let at = |n: u32| i32::try_from(n).unwrap_or(0);
+        let mut seen = vec![0u8; expected.len()];
+        // SAFETY: the context is current and `seen` holds the strip.
+        unsafe {
+            gl.read_pixels(
+                at(width.saturating_sub(STRIP) / 2),
+                at(height / 2),
+                at(STRIP),
+                1,
+                glow::BGRA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut seen)),
+            );
+        }
+        if !watch::same(expected, &seen) {
+            self.old += 1;
+        }
+        self.old >= watch::ENOUGH
     }
 
     /// Gives the texture back to Direct3D.

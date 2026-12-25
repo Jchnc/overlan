@@ -1,15 +1,20 @@
 //! Sharing another program's window: the picture source for emulators
-//! that run as programs of their own (the Switch's Ryubing).
+//! that run as programs of their own (Ryubing for the Switch, Lichii for
+//! the Switch 2).
 //!
 //! Overlan Play opens the game room, then starts the program and streams
 //! its window and its sound to the viewers exactly as it streams a core's
 //! frames: the viewers are plain shared-screen viewers. Their controls go
-//! to the program over a private loopback connection (see [`pads`]); the
-//! host plays with their own controller in the program's window. Sharing
-//! ends when the program closes.
+//! to the program over a private loopback connection (see [`pads`], and
+//! [`dsu`] for Lichii, which is not changed for Overlan); the host plays
+//! with their own controller in the program's window. Sharing ends when the
+//! program closes.
 
 #[cfg(windows)]
 mod capture;
+// Used by the Windows host only; tested everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod dsu;
 mod ending;
 // Used by the Windows host only; tested everywhere.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -39,6 +44,9 @@ pub(crate) struct Shared<'a> {
     pub(crate) program: &'a Path,
     /// Its arguments (the game among them).
     pub(crate) args: &'a [OsString],
+    /// The program is Lichii and reads the friends' controllers from this UDP
+    /// port; without it, it is Overlan's Ryubing.
+    pub(crate) pads_port: Option<u16>,
     /// The game file, named in the game room.
     pub(crate) game: &'a Path,
     pub(crate) title: &'a str,
@@ -80,15 +88,17 @@ mod host {
     };
 
     use super::Shared;
-    use super::capture::{Capture, Captured};
+    use super::capture::{Capture, Captured, max_size};
+    use super::dsu::PadServer;
     use super::ending::{CloseRequest, Program};
     use super::frames::{COMMAND_STOP, COMMAND_USE_PIXELS, Frames, Message, Mode, Setup};
     use super::pads::{LAST_PLAYER, PadBridge};
     use super::sound::{SAMPLE_RATE, Sound};
     use super::{usage, window};
     use crate::libretro::host::Frame;
+    use crate::pad::Pad;
     use crate::settings::Settings;
-    use crate::share::ShareHost;
+    use crate::share::{ShareHost, scale};
 
     /// How long the loop waits for a picture before it looks at the
     /// network again: friends' controls reach the program at most this late
@@ -114,12 +124,18 @@ mod host {
         let _timing = crate::clock::init();
         let close = app_input();
         let players = shared.players.clamp(2, LAST_PLAYER);
-        let mut pads = PadBridge::open().context("cannot open the controls connection")?;
+        let mut pads = Controls::open(shared.pads_port, players)?;
+        let render = pads.render_title();
         let mut share = open_room(shared, settings, players)?;
         share.game_runs_apart();
 
-        let secret = frames_secret();
+        // Only Overlan's Ryubing hands its own pictures over.
+        let secret = match &pads {
+            Controls::Bridge(_) => frames_secret(),
+            Controls::Server(_) => None,
+        };
         let mut child = start_program(shared, &pads, players, secret.as_deref())?;
+        pads.started(child.id());
         let sound = Sound::start(child.id())
             .inspect_err(|error| tracing::warn!("{error:#}; sharing without sound"))
             .ok();
@@ -143,7 +159,9 @@ mod host {
                 drop(share);
                 return Ok(());
             }
-            source.hear(&mut pads, &child);
+            if let Controls::Bridge(bridge) = &mut pads {
+                source.hear(bridge, &child);
+            }
             if capture
                 .as_ref()
                 .is_some_and(|c| c.closed() || !c.target().render.alive())
@@ -157,7 +175,7 @@ mod host {
                 capture = None;
             } else if capture.is_none() && last_look.is_none_or(|t| t.elapsed() >= LOOK_EVERY) {
                 last_look = Some(Instant::now());
-                capture = window::find(child.id()).and_then(|target| {
+                capture = window::find(child.id(), render).and_then(|target| {
                     Capture::start(target)
                         .inspect_err(|error| tracing::warn!("{error:#}"))
                         .ok()
@@ -209,6 +227,13 @@ mod host {
             {
                 speed.captured(copy, via, age, fork);
                 share.saw_picture(arrived);
+                // (The program hands over 1080p whatever this side encodes.)
+                let mut fitting = Frame::default();
+                let frame = if scale::fit(&frame, max_size(), &mut fitting) {
+                    fitting
+                } else {
+                    frame
+                };
                 new = Some(arrived);
                 last = Some((frame, Instant::now()));
             } else if share.wants_key()
@@ -237,6 +262,55 @@ mod host {
             }
             if let Some(report) = speed.report(&child, capture.as_ref(), pads.connected(), &source) {
                 tracing::info!("{report}");
+            }
+        }
+    }
+
+    /// How the friends' controls reach the program.
+    enum Controls {
+        /// Overlan's Ryubing connects and takes them.
+        Bridge(PadBridge),
+        /// Lichii reads them from a DSU server.
+        Server(PadServer),
+    }
+
+    impl Controls {
+        fn open(port: Option<u16>, players: u8) -> Result<Self> {
+            Ok(match port {
+                Some(port) => Self::Server(
+                    PadServer::open(port, players)
+                        .with_context(|| format!("cannot open the controls port {port}"))?,
+                ),
+                None => Self::Bridge(PadBridge::open().context("cannot open the controls connection")?),
+            })
+        }
+
+        /// The title of the window the program draws the game in.
+        fn render_title(&self) -> &'static str {
+            match self {
+                Self::Bridge(_) => window::RYUBING,
+                Self::Server(_) => window::LICHII,
+            }
+        }
+
+        /// The program runs, as process `pid`.
+        fn started(&mut self, pid: u32) {
+            if let Self::Server(server) = self {
+                server.serve(pid);
+            }
+        }
+
+        fn update(&mut self, last: u8, held: &[(u8, Pad)]) {
+            match self {
+                Self::Bridge(bridge) => bridge.update(last, held),
+                Self::Server(server) => server.update(held),
+            }
+        }
+
+        fn connected(&self) -> bool {
+            match self {
+                Self::Bridge(bridge) => bridge.connected(),
+                Self::Server(server) => server.connected(),
             }
         }
     }
@@ -476,18 +550,21 @@ mod host {
 
     fn start_program(
         shared: &Shared<'_>,
-        pads: &PadBridge,
+        pads: &Controls,
         players: u8,
         frames: Option<&str>,
     ) -> Result<Program> {
         let mut command = Command::new(shared.program);
-        command
-            .arg("--overlan-pads")
-            .arg(pads.port()?.to_string())
-            .arg("--overlan-token")
-            .arg(pads.token())
-            .arg("--overlan-players")
-            .arg(players.to_string());
+        // (Lichii was told in its settings where the controls are.)
+        if let Controls::Bridge(bridge) = pads {
+            command
+                .arg("--overlan-pads")
+                .arg(bridge.port()?.to_string())
+                .arg("--overlan-token")
+                .arg(bridge.token())
+                .arg("--overlan-players")
+                .arg(players.to_string());
+        }
         // Only a program that knows the option takes it; an older one reads it as a
         // path to open, which the game given last replaces.
         if let Some(secret) = frames {

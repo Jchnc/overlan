@@ -11,6 +11,7 @@ use std::path::Path;
 
 use super::keys::{self, Keys};
 use super::nca::{self, Entry, FULL_HEADER_LEN};
+use super::nup;
 use super::section::{self, Section};
 
 /// A real icon is far smaller.
@@ -20,7 +21,9 @@ const CONTROL: u8 = 2;
 /// The language looked for first.
 const PREFERRED: &[u8] = b"icon_AmericanEnglish.dat";
 /// Where `control.nacp` keeps the version as the game shows it.
-const DISPLAY_VERSION: (u64, u64) = (0x3060, 0x10);
+pub(super) const DISPLAY_VERSION: (u64, u64) = (0x3060, 0x10);
+/// The size of `control.nacp`.
+pub(super) const CONTROL_LEN: u32 = 0x4000;
 
 /// Why there is no icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +36,13 @@ pub(crate) enum IconError {
 
 /// The game's icon (JPEG bytes). Blocking: it reads the game file.
 pub(crate) fn icon(data: &Path, game: &Path) -> Result<Vec<u8>, IconError> {
+    if nup::is_nup(game) {
+        return nup::icon(game).ok_or(IconError::Missing);
+    }
+    if super::unpacked::is_unpacked(game) {
+        // Its icon is in the package the folder was made from.
+        return Err(IconError::Missing);
+    }
     let root = super::root(data);
     let keys = keys::load(&root).ok_or(IconError::NoKeys)?;
     let titles = keys::load_titles(&root);
@@ -64,6 +74,11 @@ pub(super) fn display_version(
         Some(DISPLAY_VERSION),
         DISPLAY_VERSION.1,
     )?;
+    version_text(&raw)
+}
+
+/// A version as it is written in a game's files: text up to its first zero.
+pub(super) fn version_text(raw: &[u8]) -> Option<String> {
     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
     let version = std::str::from_utf8(&raw[..end]).ok()?.trim();
     (!version.is_empty() && version.chars().all(|c| c.is_ascii_graphic())).then(|| version.to_owned())

@@ -6,10 +6,12 @@
 //! - a libretro core is the downloaded file itself, and counts as installed
 //!   when it has the pinned size (its hash was checked when it was
 //!   downloaded);
-//! - an emulator that is a program of its own (the Switch's) is unpacked
-//!   from its archive into a folder named after the archive, and counts as
-//!   installed when the folder holds the mark written after unpacking, with
-//!   the pinned hash in it;
+//! - an emulator that is a program of its own (the Switch's, the Switch
+//!   2's) is unpacked from its archive into a folder named after the archive,
+//!   and counts as installed when the folder holds the mark written after
+//!   unpacking, with the pinned hash in it. Nothing of the user's lives in
+//!   that folder: Lichii finds its data there through a link that goes with
+//!   the folder while what it leads to stays (see [`super::switch::lichii`]);
 //! - a core that needs files of its own in the system folder (Dolphin's
 //!   `Sys`) has them unpacked into `<data>/system`, with a mark written
 //!   last, and counts as installed only with both.
@@ -341,6 +343,20 @@ mod tests {
         fs::remove_dir_all(&data)
     }
 
+    /// Downloads the Switch 2's emulator for real, into the folder in
+    /// `OVERLAN_TEST_DATA`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "downloads 100 MB"]
+    fn real_install() {
+        let Some(data) = std::env::var_os("OVERLAN_TEST_DATA").map(PathBuf::from) else {
+            panic!("set OVERLAN_TEST_DATA");
+        };
+        assert_eq!(install(&data, Console::Switch2), Ok(()));
+        assert!(is_installed(&data, Console::Switch2));
+        assert!(program(&data, Console::Switch2).is_some_and(|program| program.is_file()));
+    }
+
     #[test]
     fn an_earlier_build_serves_until_the_new_one_is_in_place() -> io::Result<()> {
         let data = temp("outdated");
@@ -407,6 +423,7 @@ mod tests {
         writer.finish()?;
         let pin = Pinned {
             file: "emu.zip",
+            source: None,
             size: 1,
             sha256: "abc",
         };

@@ -234,6 +234,7 @@ mod tests {
             archive: None,
             players: Players::default(),
             extras: None,
+            lichii: false,
         }
     }
 
@@ -343,6 +344,7 @@ mod tests {
                 version: 0x30000,
                 version_name: Some("3.0.3".into()),
                 generation: 0,
+                switch2: false,
             }],
             addons: vec![
                 wave(0x0100_1520_0002_3001, "Wave 1"),

@@ -3,7 +3,7 @@
 //! A game is any file with a known extension (see [`Console`]). Titles come
 //! from the file name without the usual dump tags ("(USA)", "[!]"…).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,7 @@ use super::catalog::{Console, Together};
 use super::disc;
 use super::players::{self, Players};
 use super::switch::content::{self, Extras};
+use super::switch::{self, unpacked};
 
 /// How deep the scan goes into sub-folders.
 const MAX_DEPTH: usize = 4;
@@ -35,17 +36,49 @@ pub(crate) struct Game {
     /// A Switch game's update and DLCs (see [`content`]); `None` for other
     /// consoles and Switch games that could not be read.
     pub(crate) extras: Option<Extras>,
+    /// A Switch game that runs in Lichii instead of Ryubing: the user chose
+    /// it, or nothing else opens its file.
+    pub(crate) lichii: bool,
 }
 
 impl Game {
+    /// The console whose emulator runs it: its own, but for a Switch game in
+    /// Lichii, the Switch 2's.
+    pub(crate) fn runs_on(&self) -> Console {
+        if self.lichii && self.console == Console::Switch && Self::HAS_LICHII {
+            Console::Switch2
+        } else {
+            self.console
+        }
+    }
+
+    const HAS_LICHII: bool = cfg!(windows);
+
+    /// Whether the user can pick the emulator: a Switch game Ryubing opens
+    /// too.
+    pub(crate) fn picks_emulator(&self) -> bool {
+        Self::HAS_LICHII && self.console == Console::Switch && !switch::opens_without_keys(&self.path)
+    }
+
+    /// Picks Lichii, or Ryubing, for it.
+    pub(crate) fn pick_lichii(&mut self, lichii: bool) {
+        self.lichii = lichii || switch::opens_without_keys(&self.path);
+        self.together = self.runs_on().together();
+    }
+
+    /// Whether it needs the user's Switch keys and system software to start.
+    pub(crate) fn needs_switch_files(&self) -> bool {
+        self.console.is_switch() && !switch::opens_without_keys(&self.path)
+    }
+
     /// The most players the game takes (what its room waits for).
     pub(crate) fn max_players(&self) -> u8 {
-        self.players.max(self.console)
+        self.players.max(self.runs_on())
     }
 
     /// The most players on one shared screen, the host included.
     pub(crate) fn share_players(&self) -> u8 {
-        self.players.screen(self.console)
+        self.players.screen(self.runs_on())
     }
 
     /// The key the user's own number of players for this game is kept under.
@@ -65,16 +98,33 @@ impl Game {
 
 /// Finds the games under `root` (blocking: run it off the UI thread),
 /// sorted by console and title. `choices` are the numbers of players the
-/// user set, by [`Game::choice_key`]. Switch updates and DLCs are joined to
-/// their games, read with the keys in `data` (the app's data folder).
-pub(crate) fn scan(root: &Path, data: Option<&Path>, choices: &BTreeMap<String, u8>) -> Vec<Game> {
+/// user set and `lichii` the Switch games they picked Lichii for, by
+/// [`Game::choice_key`]. Switch updates and DLCs are joined to their games,
+/// read with the keys in `data` (the app's data folder).
+pub(crate) fn scan(
+    root: &Path,
+    data: Option<&Path>,
+    choices: &BTreeMap<String, u8>,
+    lichii: &BTreeSet<String>,
+) -> Vec<Game> {
     let mut games = Vec::new();
-    visit(root, 0, &mut games);
+    match unpacked::find(root) {
+        // The folder chosen is a game itself.
+        Some(main) => games.push(unpacked_game(main)),
+        None => visit(root, 0, &mut games),
+    }
     content::sort_out(&mut games, data);
     for game in &mut games {
-        let stem = game.path.file_stem().unwrap_or_default().to_string_lossy();
+        let stem = if unpacked::is_unpacked(&game.path) {
+            game.title.clone().into()
+        } else {
+            game.path.file_stem().unwrap_or_default().to_string_lossy()
+        };
         let chosen = choices.get(&game.choice_key()).copied();
         game.players = Players::of(game.console, &stem, chosen);
+        if game.console == Console::Switch {
+            game.pick_lichii(lichii.contains(&game.choice_key()));
+        }
     }
     games.sort_by_key(|g| (g.console, g.title.to_lowercase()));
     games
@@ -91,6 +141,17 @@ fn visit(dir: &Path, depth: usize, games: &mut Vec<Game>) {
         let path = entry.path();
         let Ok(kind) = entry.file_type() else { continue };
         let hidden = entry.file_name().to_string_lossy().starts_with('.');
+        // Links are only followed to a game kept as a folder (how one is added
+        // without copying it), so a scan never goes in circles.
+        if !hidden && (kind.is_dir() || kind.is_symlink() && path.is_dir()) {
+            if let Some(main) = unpacked::find(&path) {
+                games.push(unpacked_game(main));
+                continue;
+            }
+            if kind.is_symlink() {
+                continue;
+            }
+        }
         if kind.is_dir() {
             if depth < MAX_DEPTH && !hidden {
                 visit(&path, depth + 1, games);
@@ -112,6 +173,7 @@ fn visit(dir: &Path, depth: usize, games: &mut Vec<Game>) {
                     archive: Some(inside),
                     players: Players::default(),
                     extras: None,
+                    lichii: false,
                     path,
                 });
             }
@@ -132,7 +194,24 @@ fn visit(dir: &Path, depth: usize, games: &mut Vec<Game>) {
             archive: None,
             players: Players::default(),
             extras: None,
+            lichii: false,
         });
+    }
+}
+
+/// The game that starts with `main`, kept as a folder: a Switch one until its
+/// metadata is read (see [`content::sort_out`]).
+fn unpacked_game(main: PathBuf) -> Game {
+    Game {
+        title: unpacked::title(&main),
+        console: Console::Switch,
+        size: fs::metadata(&main).map(|m| m.len()).unwrap_or_default(),
+        together: Console::Switch.together(),
+        archive: None,
+        players: Players::default(),
+        extras: None,
+        lichii: false,
+        path: main,
     }
 }
 
@@ -261,7 +340,7 @@ mod tests {
         fs::write(root.join("Gauntlet II (USA).nes"), b"b")?;
         fs::write(root.join("Homebrew Thing.nes"), b"c")?;
         let choices = BTreeMap::from([("nes/gauntletii".to_owned(), 3)]);
-        let games = scan(&root, None, &choices);
+        let games = scan(&root, None, &choices, &BTreeSet::new());
         let players: Vec<_> = games
             .iter()
             .map(|g| (g.title.as_str(), g.max_players(), g.players.is_exact()))
@@ -277,6 +356,38 @@ mod tests {
         fs::remove_dir_all(&root)
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_switch_game_runs_in_the_emulator_picked_for_it() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("overlan-library-lichii-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root)?;
+        for name in ["Kart.nsp", "Smash.nsp", "Packed.nup", "Mario.nes"] {
+            fs::write(root.join(name), b"x")?;
+        }
+        let picked = BTreeSet::from(["switch/kart".to_owned(), "nes/mario".to_owned()]);
+        let games = scan(&root, None, &BTreeMap::new(), &picked);
+        let of = |title: &str| {
+            games
+                .iter()
+                .find(|game| game.title == title)
+                .unwrap_or_else(|| panic!("{title}"))
+        };
+        assert_eq!(of("Kart").choice_key(), "switch/kart");
+        assert_eq!(of("Kart").runs_on(), Console::Switch2);
+        assert_eq!(of("Kart").together, Together::Share);
+        assert_eq!(of("Kart").max_players(), 4, "those of one shared screen");
+        assert_eq!(of("Smash").max_players(), 8);
+        assert!(of("Kart").picks_emulator());
+        assert_eq!(of("Smash").runs_on(), Console::Switch);
+        // Only Lichii opens it, so there is nothing to pick.
+        assert_eq!(of("Packed").console, Console::Switch);
+        assert_eq!(of("Packed").runs_on(), Console::Switch2);
+        assert!(!of("Packed").picks_emulator() && !of("Packed").needs_switch_files());
+        assert_eq!(of("Mario").runs_on(), Console::Nes);
+        fs::remove_dir_all(&root)
+    }
+
     #[test]
     fn scanning_finds_known_games_in_sub_folders() -> std::io::Result<()> {
         let root = std::env::temp_dir().join(format!("overlan-library-{}", std::process::id()));
@@ -287,7 +398,7 @@ mod tests {
         fs::write(root.join("Emerald.gba"), b"emerald")?;
         fs::write(root.join("notes.txt"), b"x")?;
         fs::write(root.join(".hidden").join("Secret.nes"), b"x")?;
-        let games = scan(&root, None, &BTreeMap::new());
+        let games = scan(&root, None, &BTreeMap::new(), &BTreeSet::new());
         let found: Vec<_> = games.iter().map(|g| (g.title.as_str(), g.console)).collect();
         assert_eq!(found, vec![("Zelda", Console::Snes), ("Emerald", Console::Gba)]);
 

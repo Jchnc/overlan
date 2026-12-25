@@ -58,7 +58,8 @@ Window capture goes Ryubing renders, the compositor (DWM) composes, Windows
 captures the window, then the encoder: about 12 ms in the measurements in
 `docs`, and only while the window is visible. With `--overlan-frames` Ryubing
 instead copies each picture the moment it presents it, scaled to at most
-1280x720 at the game's own aspect ratio (the window size does not matter), to
+1920x1080 (1280x720 up to overlan4) at the game's own aspect ratio (the window
+size does not matter; Overlan Play makes it smaller for a weak encoder), to
 a place Overlan Play reads:
 
 1. **Shared texture** (preferred, Vulkan only). Overlan Play creates four

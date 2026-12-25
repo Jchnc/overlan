@@ -7,7 +7,9 @@
 //!
 //! Most consoles use a libretro core that Overlan Play loads. The Switch
 //! uses Ryubing (a Ryujinx fork), a program of its own, shipped as the
-//! archive its authors publish and unpacked once (see [`Packaging`]).
+//! archive its authors publish and unpacked once (see [`Packaging`]). The
+//! Switch 2 uses Lichii, another program, downloaded from its project's own
+//! release (see [`Pinned::source`]) and pinned the same way.
 
 /// Where the cores are published.
 const RELEASE_URL: &str = "https://github.com/Jchnc/overlan/releases/download/components-1";
@@ -49,13 +51,19 @@ pub(crate) enum Console {
     Switch,
     Psp,
     Wii,
+    /// Only on Windows: see [`Console::ALL`].
+    Switch2,
 }
 
 /// One downloadable file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Pinned {
-    /// File name, both on the release and on disk.
+    /// File name on disk, and on Overlan's release unless `source` says
+    /// where the file is.
     pub(crate) file: &'static str,
+    /// The whole address of a file that is not on Overlan's release: its
+    /// project's own, whose name need not tell one build from another.
+    pub(crate) source: Option<&'static str>,
     pub(crate) size: u64,
     /// SHA-256, lowercase hex.
     pub(crate) sha256: &'static str,
@@ -63,7 +71,10 @@ pub(crate) struct Pinned {
 
 impl Pinned {
     pub(crate) fn url(&self) -> String {
-        format!("{RELEASE_URL}/{}", self.file)
+        match self.source {
+            Some(source) => source.to_owned(),
+            None => format!("{RELEASE_URL}/{}", self.file),
+        }
     }
 
     /// The SHA-256 as bytes.
@@ -122,17 +133,20 @@ const DOLPHIN: Core = Core {
     packaging: Packaging::Core,
     windows: Pinned {
         file: "dolphin_libretro.dll",
+        source: None,
         size: 18_736_060,
         sha256: "7b25a5417a2a33e6e2feea373a601af0295b409433b0998719d6d18f07701710",
     },
     linux: Pinned {
         file: "dolphin_libretro.so",
+        source: None,
         size: 15_615_208,
         sha256: "5b57b03eaefd1d69ca28fa35e3cf3971d96bfb67cc25f207e5ccc206e4531a34",
     },
     // Dolphin's `Sys` folder (fonts, game settings, shaders).
     system: Some(Pinned {
         file: "dolphin-sys.zip",
+        source: None,
         size: 3_199_886,
         sha256: "8e6a2b1f8aa41eb050fc57e4c675714f54a52930fbd478f9035e8784a5ee1fcb",
     }),
@@ -150,16 +164,19 @@ const PPSSPP: Core = Core {
     packaging: Packaging::Core,
     windows: Pinned {
         file: "ppsspp_libretro.dll",
+        source: None,
         size: 16_026_624,
         sha256: "d328db8d85472dda3be78623868bf71e7839d7968d4ee43c588f7083a44c4313",
     },
     linux: Pinned {
         file: "ppsspp_libretro.so",
+        source: None,
         size: 22_729_400,
         sha256: "ca307eea64462838216562bbae2cae105a49fbc7b47aaa42242e9bb605bc6e1e",
     },
     system: Some(Pinned {
         file: "ppsspp-system.zip",
+        source: None,
         size: 10_019_721,
         sha256: "dd4953a9ae4639ab3fca98e4cb13c5d69e5798d5a13e1b0465378c52398d9c9f",
     }),
@@ -178,6 +195,32 @@ const PPSSPP: Core = Core {
     ],
 };
 
+/// Lichii, for the Switch 2 (and the Switch games the user wants in it).
+/// Windows only. Its project warns that every other site that offers it is
+/// fake, so it comes from the project's release and nowhere else.
+const LICHII: Core = Core {
+    name: "Lichii",
+    license: "GPL-3.0-or-later",
+    packaging: Packaging::Program {
+        windows: "lichii.exe",
+        linux: "",
+        replaces: &[],
+    },
+    windows: LICHII_BUILD,
+    linux: LICHII_BUILD,
+    system: None,
+    options: &[],
+};
+
+const LICHII_BUILD: Pinned = Pinned {
+    file: "lichii-build-731-win_x64.zip",
+    source: Some(
+        "https://github.com/zortos293/Lichii/releases/download/build-731/lichii-windows-x86_64-pgo.zip",
+    ),
+    size: 103_320_890,
+    sha256: "7c0c113930cdead0d21fdd58b9696529919a27735348eb7ba0d69721c7d5ae8f",
+};
+
 impl Core {
     /// The build for this operating system.
     pub(crate) const fn file(&self) -> Pinned {
@@ -194,6 +237,26 @@ impl Core {
 }
 
 impl Console {
+    /// The consoles this Overlan plays, in the order they are listed. The
+    /// Switch 2 is one only on Windows: its emulator is only offered there.
+    #[cfg(windows)]
+    pub(crate) const ALL: [Self; 14] = [
+        Self::Nes,
+        Self::Snes,
+        Self::Genesis,
+        Self::GameBoy,
+        Self::Gba,
+        Self::Ds,
+        Self::Ps1,
+        Self::N64,
+        Self::GameCube,
+        Self::Ps2,
+        Self::Switch,
+        Self::Switch2,
+        Self::Psp,
+        Self::Wii,
+    ];
+    #[cfg(not(windows))]
     pub(crate) const ALL: [Self; 13] = [
         Self::Nes,
         Self::Snes,
@@ -226,6 +289,7 @@ impl Console {
             Self::Switch => "switch",
             Self::Psp => "psp",
             Self::Wii => "wii",
+            Self::Switch2 => "nsw2",
         }
     }
 
@@ -249,6 +313,7 @@ impl Console {
             Self::Switch => "Nintendo Switch",
             Self::Psp => "PlayStation Portable",
             Self::Wii => "Wii",
+            Self::Switch2 => "Nintendo Switch 2",
         }
     }
 
@@ -268,6 +333,7 @@ impl Console {
             Self::Switch => "Switch",
             Self::Psp => "PSP",
             Self::Wii => "Wii",
+            Self::Switch2 => "Switch 2",
         }
     }
 
@@ -287,6 +353,7 @@ impl Console {
             Self::Switch => "NSW",
             Self::Psp => "PSP",
             Self::Wii => "WII",
+            Self::Switch2 => "NS2",
         }
     }
 
@@ -310,6 +377,10 @@ impl Console {
             Self::Wii => &["wbfs", "wia"],
             Self::Ps2 => &["cso", "zso"],
             Self::Switch => &["nsp", "xci"],
+            // A Switch 2 game also comes as `.nsp` and `.xci`: the library
+            // looks inside (see [`super::switch::content`]). `.nup` is
+            // Lichii's own container.
+            Self::Switch2 => &["nup"],
             // Only homebrew has an extension of its own; discs and `.cso`
             // files are listed under PS1 and PS2, `.pbp` under PS1.
             Self::Psp => &[],
@@ -338,7 +409,14 @@ impl Console {
             // keep timing out of their states), so rollback would desync;
             // PCSX2 is far too heavy to rewind.
             // Dolphin: far too heavy to rewind.
-            Self::Genesis | Self::Ps1 | Self::N64 | Self::GameCube | Self::Wii | Self::Ps2 => Together::Share,
+            // Lichii: its own local wireless play is not set up by Overlan.
+            Self::Genesis
+            | Self::Ps1
+            | Self::N64
+            | Self::GameCube
+            | Self::Wii
+            | Self::Ps2
+            | Self::Switch2 => Together::Share,
             // Ryubing takes the games' own local wireless play over the
             // Overlan network (its "ldn_mitm" LAN mode).
             Self::Switch => Together::Lan,
@@ -379,10 +457,17 @@ impl Console {
             | Self::GameCube
             | Self::Wii
             | Self::Ps2
+            | Self::Switch2
             | Self::Gba
             | Self::Ds => 4,
             Self::GameBoy => 1,
         }
+    }
+
+    /// The Switch and the Switch 2: their games come in the same files, need
+    /// the user's keys and system software, and take updates and DLCs.
+    pub(crate) const fn is_switch(self) -> bool {
+        matches!(self, Self::Switch | Self::Switch2)
     }
 
     /// Frames of input delay for rollback: heavier consoles rewind less
@@ -412,11 +497,13 @@ impl Console {
                 packaging: Packaging::Core,
                 windows: Pinned {
                     file: "fceumm_libretro.dll",
+                    source: None,
                     size: 4_179_456,
                     sha256: "f5207aa4ba0e9ab5dfb1d2efe42ee7498a328fb3aff0999d30e8ad0d756f2623",
                 },
                 linux: Pinned {
                     file: "fceumm_libretro.so",
+                    source: None,
                     size: 4_482_968,
                     sha256: "e70c02642f77ad62063da90dbe5767027ee0948a0d9a59e6348c6ec46cc51168",
                 },
@@ -429,11 +516,13 @@ impl Console {
                 packaging: Packaging::Core,
                 windows: Pinned {
                     file: "snes9x_libretro.dll",
+                    source: None,
                     size: 3_955_712,
                     sha256: "c238a89674e7a0f19a66108c296da283100bf40f55404e9ea967eaeb3429acf0",
                 },
                 linux: Pinned {
                     file: "snes9x_libretro.so",
+                    source: None,
                     size: 2_952_800,
                     sha256: "8bb52159e8f0b4b2c5ab78c4d0ceeb3b308be4763b1277616d3218bd0f5c21ee",
                 },
@@ -446,11 +535,13 @@ impl Console {
                 packaging: Packaging::Core,
                 windows: Pinned {
                     file: "genesis_plus_gx_libretro.dll",
+                    source: None,
                     size: 8_942_011,
                     sha256: "9c632ea099e9092897a245d3b74fa4f149ffb8ba2def0b458b3157cc883243b2",
                 },
                 linux: Pinned {
                     file: "genesis_plus_gx_libretro.so",
+                    source: None,
                     size: 12_845_240,
                     sha256: "9e33e2056fad1896444bf9c6ade6ed9d5615d2d5e2e21ee9c332e053e992d654",
                 },
@@ -463,11 +554,13 @@ impl Console {
                 packaging: Packaging::Core,
                 windows: Pinned {
                     file: "gambatte_libretro.dll",
+                    source: None,
                     size: 4_137_001,
                     sha256: "2a2061aed39f17c5701ffde35371e60e8ab779b8cb853d15d9066cc33185a2cd",
                 },
                 linux: Pinned {
                     file: "gambatte_libretro.so",
+                    source: None,
                     size: 4_802_872,
                     sha256: "b4b6cc98a89fffd8eeab6608bdc77b6024256bb15c5b1e1e368e908590dde99f",
                 },
@@ -480,11 +573,13 @@ impl Console {
                 packaging: Packaging::Core,
                 windows: Pinned {
                     file: "pcsx_rearmed_libretro.dll",
+                    source: None,
                     size: 7_056_384,
                     sha256: "d05e7dc68493be1d893a64d6ead149ef61921093239230094cc294bf19b47f38",
                 },
                 linux: Pinned {
                     file: "pcsx_rearmed_libretro.so",
+                    source: None,
                     size: 2_254_376,
                     sha256: "7f1ec5cf78f7ed77c2a989a10ae14cf685c0e7de0ee187f8fb53240f3db3cd2a",
                 },
@@ -497,11 +592,13 @@ impl Console {
                 packaging: Packaging::Core,
                 windows: Pinned {
                     file: "mupen64plus_next_libretro.dll",
+                    source: None,
                     size: 8_383_093,
                     sha256: "c3266d11c820f13978c95bba58bf05312d382a73cb2d921f2260f238c163ea2e",
                 },
                 linux: Pinned {
                     file: "mupen64plus_next_libretro.so",
+                    source: None,
                     size: 7_554_344,
                     sha256: "f8cd37ebb40a614bb0a787dd9ab6e402ebe6966b44b45c936b71bbabbbdc7f41",
                 },
@@ -514,11 +611,13 @@ impl Console {
                 packaging: Packaging::Core,
                 windows: Pinned {
                     file: "pcsx2_libretro.dll",
+                    source: None,
                     size: 9_929_728,
                     sha256: "599f6dedbd749ac243f5471741de8240f973868471f667697d975a0dce947e23",
                 },
                 linux: Pinned {
                     file: "pcsx2_libretro.so",
+                    source: None,
                     size: 10_788_352,
                     sha256: "9e10e198dc3da73cfaa97dabbbda387a338a77c281986ebdd9d131955415c41b",
                 },
@@ -531,11 +630,13 @@ impl Console {
                 packaging: Packaging::Core,
                 windows: Pinned {
                     file: "gpsp_libretro.dll",
+                    source: None,
                     size: 848_384,
                     sha256: "26aa9d491ba402c734d243261f276e6d0e3f911cee1f8769a7eb9ce22f2a2a1c",
                 },
                 linux: Pinned {
                     file: "gpsp_libretro.so",
+                    source: None,
                     size: 864_952,
                     sha256: "a00f440870471afffbe72a78536aaef1163816d6e16d6f740121296a262a7d13",
                 },
@@ -548,11 +649,13 @@ impl Console {
                 packaging: Packaging::Core,
                 windows: Pinned {
                     file: "melondsds_libretro.dll",
+                    source: None,
                     size: 5_300_907,
                     sha256: "45960a6afff917ed80dd2270b418fbd6552e1c6e61c4926908fb231d4d0d66fe",
                 },
                 linux: Pinned {
                     file: "melondsds_libretro.so",
+                    source: None,
                     size: 5_381_936,
                     sha256: "3a2533677b458e1f2199748a001465a95c7a2e5f8b725ba054e1db93ebe39b77",
                 },
@@ -568,6 +671,7 @@ impl Console {
             },
             Self::GameCube | Self::Wii => DOLPHIN,
             Self::Psp => PPSSPP,
+            Self::Switch2 => LICHII,
             // Ryubing 1.4.0 with Overlan's patch (`third_party/ryubing`):
             // remote controls and frames for screen sharing, and speed figures
             // for the session summary. Linux keeps the archive
@@ -587,11 +691,13 @@ impl Console {
                 },
                 windows: Pinned {
                     file: "ryujinx-1.4.0-overlan4-win_x64.zip",
+                    source: None,
                     size: 37_866_733,
                     sha256: "9ad0ebbb14279e3da68dd907b0f1d3a8a4b7ef753d0907f960e8d645ec9e91b3",
                 },
                 linux: Pinned {
                     file: "ryujinx-1.4.0-linux_x64.tar.gz",
+                    source: None,
                     size: 36_609_688,
                     sha256: "a1fba9f2036af5bb8550b92b8aeaf3e5aba3ff5cdab9438bc64236a19307eeb9",
                 },
@@ -613,7 +719,8 @@ mod tests {
             for pin in [core.windows, core.linux].into_iter().chain(core.system) {
                 assert!(pin.digest().is_some(), "{}", pin.file);
                 assert!(pin.size > 0);
-                assert!(pin.url().ends_with(pin.file));
+                assert!(pin.url().starts_with("https://github.com/"));
+                assert!(pin.source.is_some() || pin.url().ends_with(pin.file));
             }
         }
     }
@@ -667,6 +774,25 @@ mod tests {
         // The Wii and the GameCube are one emulator: one download.
         assert_eq!(Console::Wii.core().file(), Console::GameCube.core().file());
         assert_eq!(Console::Wii.core().system, Console::GameCube.core().system);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lichii_comes_from_its_own_release_and_names_its_build() {
+        let core = Console::Switch2.core();
+        assert_eq!((core.name, core.program()), ("Lichii", Some("lichii.exe")));
+        let pin = core.file();
+        assert_eq!(
+            pin.url(),
+            "https://github.com/zortos293/Lichii/releases/download/build-731/lichii-windows-x86_64-pgo.zip"
+        );
+        // The project's file is called the same in every build; the folder it
+        // is unpacked into must not be, or an update would not be seen.
+        assert!(pin.file.contains("731"));
+        assert_eq!(Console::Switch2.together(), Together::Share);
+        assert!(Console::Switch2.can_share());
+        assert_eq!(Console::Switch2.share_players(), 4);
+        assert_eq!(Console::for_extension("NUP"), Some(Console::Switch2));
     }
 
     #[test]

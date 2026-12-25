@@ -1098,6 +1098,16 @@ mod libretro {
     }
 }
 
+mod debug {
+    /// Debug mode is off here.
+    #[derive(Debug, Default)]
+    pub(crate) struct Shots(());
+    impl Shots {
+        #[allow(clippy::unused_self)] // as the real one
+        pub(crate) fn keep(&mut self, _: &'static str, _: impl FnOnce() -> crate::libretro::host::Frame) {}
+    }
+}
+
 mod quality {
     use std::time::Instant;
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1111,6 +1121,12 @@ mod quality {
     impl Quality {
         #[allow(dead_code)] // the preference tests go through every quality
         pub(crate) const ALL: [Self; 4] = [Self::Auto, Self::High, Self::Medium, Self::Low];
+    }
+    impl Quality {
+        #[allow(clippy::unused_self)] // as the real one
+        pub(crate) fn send_every(self) -> u32 {
+            1
+        }
     }
     #[derive(Debug)]
     pub(crate) struct Rate {
@@ -1151,6 +1167,20 @@ mod quality {
         pub(crate) fn send_every(&self) -> u32 {
             self.every
         }
+        #[allow(clippy::unused_self)] // as the real one
+        pub(crate) fn smaller(&self) -> bool {
+            false
+        }
+        #[allow(clippy::unused_self)] // as the real one
+        pub(crate) fn most(&self) -> Option<(u32, u32)> {
+            None
+        }
+        #[allow(clippy::unused_self)] // as the real one
+        pub(crate) fn set_picture(&mut self, _: u32, _: u32) {}
+        #[allow(clippy::unused_self)] // as the real one
+        pub(crate) fn sent(&mut self, _: usize, _: Instant) {}
+        #[allow(clippy::unused_self)] // as the real one
+        pub(crate) fn start_over(&mut self, _: Instant) {}
     }
     pub(crate) fn parity_group(_: u16) -> usize {
         10
@@ -1158,6 +1188,9 @@ mod quality {
 }
 
 mod video {
+    pub(crate) fn bitrate(_: u32, _: u32) -> u32 {
+        1_200_000
+    }
     pub(crate) fn bits_per_second(_: (u32, u32), _: f64) -> u32 {
         1_200_000
     }
@@ -1180,6 +1213,7 @@ mod opus {
         pub(crate) fn with_frame(_: usize) -> anyhow::Result<Self> {
             Self::new()
         }
+        pub(crate) fn set_tight(&mut self, _: bool) {}
         pub(crate) fn push(&mut self, _: u32, _: &[i16]) -> Vec<Datagram> {
             Vec::new()
         }

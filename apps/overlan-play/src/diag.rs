@@ -113,6 +113,9 @@ pub(crate) fn note_desync(frame: i32, local: Option<u128>, remote: Option<u128>)
 /// asked once when the first window opens (never per frame). Without
 /// diagnostics nothing is kept.
 pub(crate) fn note_renderer(renderer: &str, vendor: &str) {
+    if crate::debug::tells() {
+        crate::debug::fact("card", scrub::text(renderer));
+    }
     if overlan_diag::outbox_from_env().is_some() {
         let _ = RENDERER.set(scrub::text(&format!("{renderer} ({vendor})")));
     }

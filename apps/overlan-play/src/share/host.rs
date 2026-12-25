@@ -27,6 +27,7 @@ use super::scale;
 use super::stats::{self, Spread, Timing};
 use super::stream::{Kept, Stream, Which};
 use super::wire::{self, Binding, Coding, Kind as PictureKind, Packet, Picture};
+use crate::debug::Shots;
 use crate::libretro::host::Frame;
 use crate::libretro::{Core, host};
 use crate::nerd::{Hosting, Insight, Kind, Peer};
@@ -42,6 +43,8 @@ const VIEWER_TIMEOUT: Duration = Duration::from_secs(10);
 const VIEWER_UNSTABLE: Duration = Duration::from_secs(2);
 /// Key frame requests closer than this are served once.
 const KEY_REQUEST_GAP: Duration = Duration::from_millis(300);
+/// Notes of a viewer closer than this are not written down.
+const NOTE_GAP: Duration = Duration::from_secs(2);
 /// Viewers hear from the host at least this often, even while the game
 /// shows nothing new (a loading screen), so they know it is still there.
 const ALIVE_EVERY: Duration = Duration::from_secs(1);
@@ -150,6 +153,8 @@ struct Viewer {
     /// the last such news.
     slow: Option<Instant>,
     slow_seq: Option<u8>,
+    /// When it last told how its pictures do.
+    noted: Option<Instant>,
     /// They are on the lighter stream because of their connection, and why
     /// the host has them there.
     link: bool,
@@ -231,6 +236,8 @@ pub(crate) struct ShareHost {
     low_pixels: u32,
     /// The last picture scaled down for it.
     scaled: Frame,
+    /// Pictures debug mode keeps.
+    shots: Shots,
     /// Pictures sent in H.264 since HEVC was asked for (see [`HEVC_TRY`]).
     hevc_tries: u32,
     /// When the last exact RGB picture went out.
@@ -467,6 +474,7 @@ impl ShareHost {
             remotes: false,
             low_pixels: 0,
             scaled: Frame::default(),
+            shots: Shots::default(),
             hevc_tries: 0,
             last_exact: None,
             frame: 0,
@@ -843,6 +851,7 @@ impl ShareHost {
                 unheard: Some(now),
                 slow: None,
                 slow_seq: None,
+                noted: None,
                 link: false,
                 why: None,
                 stream: Which::Main,
@@ -868,6 +877,7 @@ impl ShareHost {
     fn drop_leavers(&mut self, now: Instant) {
         let mut left = Vec::new();
         let rates = &mut self.rates;
+        let mut held_back = false;
         self.viewers.retain_mut(|v| {
             let mut quit = v.left;
             if let Some(seat) = &v.seat {
@@ -890,11 +900,15 @@ impl ShareHost {
             let silent = now.duration_since(v.seen) >= VIEWER_TIMEOUT;
             if quit || silent {
                 tracing::info!(viewer = %v.addr, quit, "a viewer left");
+                held_back |= v.stream == Which::Main && v.health.struggling(now);
                 left.push((v.player, v.port, v.name.clone(), v.addr, v.left));
                 return false;
             }
             true
         });
+        if held_back && self.followed(Which::Main) {
+            self.streams[0].rate.start_over(now);
+        }
         for (player, port, name, addr, on_purpose) in left {
             self.kept.retain(|left| left.player != player);
             if self.viewers.iter().any(|v| v.addr == addr) {
@@ -1041,7 +1055,7 @@ impl ShareHost {
         self.send_sound(sample_rate, sound);
         if let Some((frame, aspect)) = picture {
             self.shown = self.shown.wrapping_add(1);
-            let every = self.streams[0].rate.send_every() * thin_by(self.source_fps);
+            let every = self.send_every() * thin_by(self.source_fps);
             if self.shown.is_multiple_of(every) || self.wants_key() {
                 self.send_picture(frame, aspect)?;
             }
@@ -1256,6 +1270,14 @@ impl ShareHost {
                         self.streams[viewer.stream.index()]
                             .rate
                             .report(loss_permille, queued_ms, now);
+                    }
+                }
+                Some(Packet::Note { text }) => {
+                    // From another PC: one line, and not too often.
+                    if viewer.noted.is_none_or(|t| now.duration_since(t) >= NOTE_GAP) {
+                        viewer.noted = Some(now);
+                        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+                        tracing::info!(viewer = viewer.name, "at the viewer: {text}");
                     }
                 }
                 Some(Packet::Ping { stamp }) => {
@@ -1542,14 +1564,7 @@ impl ShareHost {
             return true;
         }
         let allowed = self.low_allowed(now);
-        // A viewer that wants the best picture is not moved aside: the stream
-        // follows its link as it would a lone viewer's.
-        let movable = |v: &Viewer| {
-            allowed
-                && v.stream == Which::Main
-                && v.pref != Preference::Max
-                && v.caps & wire::CAP_PROFILES != 0
-        };
+        let movable = |v: &Viewer| allowed && v.stream == Which::Main && v.caps & wire::CAP_PROFILES != 0;
         let which = self.viewers[index].stream;
         let struggling = self.viewers[index].health.struggling(now);
         let stays = !movable(&self.viewers[index]);
@@ -1568,8 +1583,9 @@ impl ShareHost {
 
     fn send_picture(&mut self, frame: &Frame, aspect: f32) -> Result<()> {
         let now = Instant::now();
-        let (width, height) = scale::fitted(frame.width, frame.height);
+        let (width, height) = scale::fitted(frame.width, frame.height, scale::LIGHT);
         self.low_pixels = width * height;
+        self.streams[0].rate.set_picture(frame.width, frame.height);
         self.settle(now);
         let number = self.frame.wrapping_add(1);
         // A main stream nobody follows costs nothing.
@@ -1605,11 +1621,19 @@ impl ShareHost {
             scale
         };
         let begun = Instant::now();
-        let frame = if low && scale::fit(frame, &mut self.scaled) {
-            &self.scaled
+        let most = self.most(which);
+        let (frame, scale) = if most.is_some_and(|most| scale::fit(frame, most, &mut self.scaled)) {
+            let (whole, sent) = (frame, &self.scaled);
+            let base = |frame: &Frame| f64::from(super::video::bitrate(frame.width, frame.height));
+            // The connection carries as much whatever the size.
+            let same_bits = if low { 1.0 } else { base(whole) / base(sent) };
+            (sent, scale * same_bits)
         } else {
-            frame
+            (frame, scale)
         };
+        if !low {
+            self.shots.keep("sent", || frame.clone());
+        }
         // Alone, the lighter stream has the main one's encoders.
         let role = if low && self.followed(Which::Main) {
             Role::Second
@@ -1651,6 +1675,24 @@ impl ShareHost {
         Ok(Some(output))
     }
 
+    /// What the pictures of stream `which` have to fit; `None` when they keep
+    /// their size.
+    fn most(&self, which: Which) -> Option<(u32, u32)> {
+        let most = self.streams[which.index()].rate.most();
+        most.or_else(|| (which == Which::Low).then_some(scale::LIGHT))
+    }
+
+    /// One picture out of how many goes out, for the connections (the streams
+    /// share the pictures' numbers, so the one that needs more decides).
+    fn send_every(&self) -> u32 {
+        (Which::BOTH.into_iter())
+            .filter(|&which| self.followed(which))
+            .map(|which| self.streams[which.index()].rate.send_every())
+            .min()
+            .unwrap_or(1)
+            .max(self.streams[0].rate.quality().send_every())
+    }
+
     /// Whether every viewer of the main stream decodes HEVC.
     fn main_takes_hevc(&self, now: Instant) -> bool {
         let main = self.viewers.iter().filter(|v| v.stream == Which::Main);
@@ -1678,18 +1720,20 @@ impl ShareHost {
         if output.bitstream.is_empty() {
             return Ok(false);
         }
+        let most = self.most(which);
         let stream = &mut self.streams[index];
         stream.recover = false;
         stream.codec = output.codec;
         // Both codecs crop to even dimensions for their chroma planes.
         let mut picture = picture_of(frame, aspect, !1);
-        if low {
+        if let Some(most) = most {
             // Its own size, in the shape of the original.
-            let (width, height) = scale::fitted(frame.width, frame.height);
+            let (width, height) = scale::fitted(frame.width, frame.height, most);
             picture.width = u16::try_from(width).unwrap_or(u16::MAX);
             picture.height = u16::try_from(height).unwrap_or(u16::MAX);
         }
         let size = output.bitstream.len();
+        stream.rate.sent(size, now);
         self.figures.biggest = self.figures.biggest.max(size);
         if output.key {
             stream.key = false;
@@ -2000,6 +2044,8 @@ impl ShareHost {
         let wanted: Vec<(u8, Which)> = self
             .viewers
             .iter()
+            // (The best picture is no use to a connection that cannot take it.)
+            .filter(|v| !v.link)
             .filter_map(|v| {
                 let (to, _) = preference::wanted_stream(v.pref, allowed && v.caps & wire::CAP_PROFILES != 0)?;
                 (to != v.stream).then_some((v.player, to))
@@ -2017,7 +2063,7 @@ impl ShareHost {
                 player: v.player,
                 stream: v.stream,
                 can_split: v.caps & wire::CAP_PROFILES != 0,
-                pinned: v.pref != Preference::Auto || standing.is_some(),
+                pinned: v.pref == Preference::Saver || standing.is_some(),
                 struggling: v.health.struggling(now),
                 calm_for: v.health.calm_for(now),
                 on_stream_for: now.duration_since(v.since),
@@ -2088,6 +2134,9 @@ impl ShareHost {
         stream.sure_key = true;
         stream.recover = false;
         self.figures.moves += 1;
+        if to == Which::Low && why == Some(Why::Link) && self.followed(Which::Main) {
+            self.streams[0].rate.start_over(now);
+        }
     }
 
     /// Sends `samples` (interleaved stereo). The caller hands them over: the
@@ -2118,6 +2167,10 @@ impl ShareHost {
             let Some(sender) = &mut self.opus else {
                 return;
             };
+            let tight = (Which::BOTH.into_iter()).any(|which| {
+                self.streams[which.index()].rate.smaller() && self.viewers.iter().any(|v| v.stream == which)
+            });
+            sender.set_tight(tight);
             let now = wire::wall_ms();
             for datagram in sender.push(rate, samples) {
                 let packet = Packet::AudioOpus {

@@ -48,6 +48,20 @@ impl Rules {
         }
     }
 
+    /// HTTPS to Wikipedia and its pictures only: covers the open collection
+    /// does not have. Never for updates.
+    #[must_use]
+    pub fn wikipedia() -> Self {
+        Self {
+            https_only: true,
+            permits: Box::new(|url| {
+                origin(url).is_some_and(|(scheme, host)| {
+                    scheme == "https" && matches!(host.as_str(), "en.wikipedia.org" | "upload.wikimedia.org")
+                })
+            }),
+        }
+    }
+
     /// Plain HTTP to addresses chosen by `permits`; for tests with a local
     /// server only.
     #[cfg(test)]

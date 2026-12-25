@@ -523,12 +523,26 @@ fn a_viewer_that_says_its_pc_is_slow_moves_and_comes_back_when_it_is_not() -> Re
 fn a_slow_pc_gets_720p_of_a_bigger_picture() -> Result<()> {
     let mut party = Party::new((1600, 900))?;
     let peer = Peer::join(&party, 7)?;
-    // The host sends once it hears a hello: said after it, the news could come
-    // when a picture is already on its way.
-    peer.say(&Packet::PcSlow { slow: true, seq: 1 })?;
-    peer.say(&Packet::Hello {
-        caps: wire::CAP_PROFILES,
-    })?;
+    // The host sends pictures from the seat on, and hears nobody before it: a
+    // real viewer says these again every second, this one until they arrived.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let asked = 720;
+    loop {
+        peer.say(&Packet::PcSlow { slow: true, seq: 1 })?;
+        peer.say(&Packet::Hello {
+            caps: wire::CAP_PROFILES,
+        })?;
+        peer.say(&Packet::Ping { stamp: asked })?;
+        party.host.poll();
+        // An answer to the last of them: the others were heard.
+        let answers =
+            |bytes: &Vec<u8>| matches!(Packet::decode(bytes), Some(Packet::Pong { stamp }) if stamp == asked);
+        if peer.hear().iter().any(answers) {
+            break;
+        }
+        anyhow::ensure!(Instant::now() < deadline, "the host never heard the viewer");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let mut repair = Repair::default();
     let mut shown = Frame::default();
     party.until("a picture", |_| {

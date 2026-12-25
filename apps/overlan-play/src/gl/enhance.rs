@@ -148,6 +148,7 @@ impl Enhance {
         let drawn = enhancer.draw(gl, job);
         if let Err(error) = &drawn {
             tracing::info!("shared pictures are no longer enhanced: {error:#}");
+            crate::debug::fact("enhanced", "failed");
         }
         if drawn.is_err() || !enhancer.works() {
             self.stop(gl, Enhancing::No);
@@ -320,6 +321,7 @@ impl Enhancer {
             if let Some(ms) = self.governor.add(ms) {
                 let level = self.governor.level;
                 tracing::info!(?level, ms, "how much a shared picture is enhanced");
+                crate::debug::fact("enhanced", format!("{level:?}, {ms:.1} ms"));
                 // The network's textures are large: they go with it.
                 if let Some(targets) = self.targets.take() {
                     targets.delete(gl);

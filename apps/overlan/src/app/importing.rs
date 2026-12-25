@@ -76,6 +76,21 @@ impl App {
         )
     }
 
+    /// Asks for the folder of a game kept as one.
+    pub(super) fn pick_game_folder(&self) -> Task<Message> {
+        let title = self.lang.t(Key::AddGameFolderDialog).to_owned();
+        Task::perform(
+            async move {
+                rfd::AsyncFileDialog::new()
+                    .set_title(title)
+                    .pick_folder()
+                    .await
+                    .map(|folder| vec![folder.path().to_path_buf()])
+            },
+            Message::GamesPicked,
+        )
+    }
+
     /// Copies `files` into the games folder (choosing one when there is
     /// none yet), or queues them behind the copy in progress.
     pub(super) fn import(&mut self, files: Vec<PathBuf>) -> Task<Message> {

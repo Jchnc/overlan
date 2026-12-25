@@ -79,6 +79,9 @@ pub(crate) struct PlaySettings {
     /// The Switch DLCs the user switched off, by title id (see
     /// `switch::content::addon_key`): the rest are played with.
     pub(crate) disabled_dlc: BTreeSet<String>,
+    /// The Switch games the user picked Lichii for (see `Game::choice_key`):
+    /// the rest open in Ryubing.
+    pub(crate) lichii_games: BTreeSet<String>,
     /// Everything else in the file, written back untouched.
     #[serde(flatten)]
     pub(crate) others: serde_json::Map<String, serde_json::Value>,
@@ -94,6 +97,7 @@ impl Default for PlaySettings {
             game_players: BTreeMap::new(),
             filters: BTreeMap::new(),
             disabled_dlc: BTreeSet::new(),
+            lichii_games: BTreeSet::new(),
             others: serde_json::Map::new(),
         }
     }
@@ -205,7 +209,7 @@ mod tests {
         let text = serde_json::to_string(&PlaySettings::default()).unwrap_or_default();
         assert_eq!(
             text,
-            r#"{"volume":100,"muted":false,"quality":"auto","show_players":true,"game_players":{},"filters":{},"disabled_dlc":[]}"#
+            r#"{"volume":100,"muted":false,"quality":"auto","show_players":true,"game_players":{},"filters":{},"disabled_dlc":[],"lichii_games":[]}"#
         );
     }
 
@@ -217,6 +221,9 @@ mod tests {
         settings.game_players.insert("nes/contra".into(), 3);
         settings.store(&dir)?;
         assert_eq!(PlaySettings::load(&dir).game_players.get("nes/contra"), Some(&3));
+        settings.lichii_games.insert("switch/kart".into());
+        settings.store(&dir)?;
+        assert!(PlaySettings::load(&dir).lichii_games.contains("switch/kart"));
         settings.game_players.clear();
         settings.store(&dir)?;
         assert!(

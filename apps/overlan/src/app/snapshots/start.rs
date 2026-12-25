@@ -307,6 +307,12 @@ fn finding() -> Vec<Scene> {
             }
             app
         }),
+        scene("start-menu-add-games", || {
+            menu(
+                MenuTarget::AddGames,
+                Rectangle::new(Point::new(662.0, 24.0), Size::new(120.0, 32.0)),
+            )
+        }),
         scene("start-menu-network", || {
             menu(
                 MenuTarget::Network,

@@ -22,6 +22,7 @@ mod audio;
 mod bot;
 mod cli;
 mod clock;
+mod debug;
 mod diag;
 mod filter;
 mod gamepad;
@@ -127,6 +128,16 @@ fn main() -> ExitCode {
         };
     }
     let args = Args::parse();
+    if args.list_pads {
+        let settings = Settings::load(args.settings.as_deref());
+        return match gamepad::list::print(&settings.pad_mappings) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                tracing::error!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     i18n::init(args.lang);
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -140,8 +151,13 @@ fn main() -> ExitCode {
 /// Logs go to the console, or to `registro.txt` next to the program in the
 /// guided start (the console is busy with the questions there).
 fn logging(to_file: bool) {
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("overlan_play=info,core=info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new(if debug::on() {
+            "overlan_play=debug,core=info"
+        } else {
+            "overlan_play=info,core=info"
+        })
+    });
     let file = to_file
         .then(|| guide::program_dir().ok())
         .flatten()
@@ -207,6 +223,7 @@ fn run(args: &Args) -> Result<()> {
         let shared = share::external::Shared {
             program,
             args: &args.external_arguments,
+            pads_port: args.external_pads,
             game,
             title: &title,
             console: args.console.as_deref(),

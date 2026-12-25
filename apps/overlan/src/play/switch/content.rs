@@ -13,6 +13,10 @@
 //! ends in 13 zero bits, its update is the game's plus 0x800 and its DLCs
 //! the game's plus 0x1000 and up. The version comes from the "meta" NCA (its
 //! `.cnmt`) and, as the game shows it ("3.0.3"), from the control NCA.
+//!
+//! A Switch 2 game comes in the same files. Which of the two consoles a game
+//! is for is told by its program's metadata ([`super::npdm`]), never by its
+//! name: what cannot be told apart stays a Switch game.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
@@ -27,7 +31,10 @@ use serde_json::json;
 use super::icon;
 use super::keys::{self, Keys};
 use super::nca::{self, FULL_HEADER_LEN};
+use super::npdm;
+use super::nup;
 use super::section::{self, Section};
+use super::unpacked;
 use crate::play::archive;
 use crate::play::catalog::Console;
 use crate::play::library::{self, Game};
@@ -82,6 +89,8 @@ pub(crate) struct Update {
     pub(crate) version_name: Option<String>,
     /// The key generation it needs.
     pub(crate) generation: u8,
+    /// With it, the game is a Switch 2 one.
+    pub(crate) switch2: bool,
 }
 
 /// A DLC of a game.
@@ -192,12 +201,16 @@ enum Kind {
         id: u64,
         version: u32,
         version_name: Option<String>,
+        /// Its program is a Switch 2 one.
+        switch2: bool,
     },
     Update {
         base: u64,
         version: u32,
         version_name: Option<String>,
         generation: u8,
+        /// The program it brings is a Switch 2 one.
+        switch2: bool,
     },
     /// One or more DLCs: title id, NCA and key generation of each.
     Addons {
@@ -254,6 +267,19 @@ fn kind_of(path: &Path, reader: Option<&Reader>) -> Option<Kind> {
         }
     }
     let kind = match reader {
+        // It needs no keys.
+        _ if nup::is_nup(path) => nup::read(path).map(|nup| Kind::Game {
+            id: base_of(nup.id),
+            version: nup.version,
+            version_name: nup.version_name,
+            switch2: nup.switch2,
+        }),
+        _ if unpacked::is_unpacked(path) => unpacked::read(path).map(|program| Kind::Game {
+            id: base_of(program.id),
+            version: unpacked::version(path),
+            version_name: None,
+            switch2: program.switch2,
+        }),
         Some(reader) => read(path, reader).or_else(|| named(path)),
         None => named(path),
     };
@@ -280,6 +306,17 @@ fn read(path: &Path, reader: &Reader) -> Option<Kind> {
     }
     let low = |id: u64| id & KIND_BITS;
     let programs = || ncas.iter().filter(|(_, header, _)| header[0x205] == PROGRAM);
+    // Whether a program of the file is a Switch 2 one.
+    let switch2 = ncas
+        .iter()
+        .filter(|(_, header, _)| header[0x205] == PROGRAM)
+        .any(|(entry, header, _)| {
+            section::key(header, &reader.keys, &reader.titles, &mut file, &entries)
+                .and_then(|key| {
+                    Section::first(&file, entry, header, &key)?.pfs0_file("main.npdm", npdm::MAX_LEN)
+                })
+                .is_some_and(|metadata| npdm::is_switch2(&metadata) == Some(true))
+        });
     // The version from the meta NCA of `id`.
     let mut version_of = |id: u64| -> u32 {
         ncas.iter()
@@ -315,6 +352,7 @@ fn read(path: &Path, reader: &Reader) -> Option<Kind> {
             id,
             version,
             version_name,
+            switch2,
         });
     }
     if let Some(id) = update_meta.or(update) {
@@ -333,6 +371,7 @@ fn read(path: &Path, reader: &Reader) -> Option<Kind> {
             version,
             version_name,
             generation,
+            switch2,
         });
     }
     let items: Vec<(u64, String, u8)> = ncas
@@ -360,6 +399,7 @@ fn named(path: &Path) -> Option<Kind> {
             id,
             version: 0,
             version_name: None,
+            switch2: false,
         }
     } else if id & DLC_BIT != 0 {
         Kind::Addons {
@@ -372,6 +412,7 @@ fn named(path: &Path) -> Option<Kind> {
             version: 0,
             version_name: None,
             generation: 0,
+            switch2: false,
         }
     })
 }
@@ -385,8 +426,8 @@ pub(crate) fn named_extra(name: &str) -> bool {
     )
 }
 
-/// The title id in a file name: 16 hex digits starting with `01`, on their
-/// own.
+/// The title id in a file name: 16 hex digits starting with `01` (`04` for
+/// the Switch 2's own), on their own.
 fn id_in(name: &str) -> Option<u64> {
     let bytes = name.as_bytes();
     (0..bytes.len().saturating_sub(15)).find_map(|at| {
@@ -395,7 +436,7 @@ fn id_in(name: &str) -> Option<u64> {
             i.and_then(|i| bytes.get(i))
                 .is_none_or(|b| !b.is_ascii_hexdigit())
         };
-        (digits.starts_with(b"01")
+        ((digits.starts_with(b"01") || digits.starts_with(b"04"))
             && digits.iter().all(u8::is_ascii_hexdigit)
             && alone(at.checked_sub(1))
             && alone(Some(at + 16)))
@@ -404,19 +445,28 @@ fn id_in(name: &str) -> Option<u64> {
     })
 }
 
+/// Whether the game at `path` is a Switch 2 one (blocking, as [`kind_of`];
+/// `data` is the app's data folder, where the keys are).
+pub(crate) fn is_switch2(data: &Path, path: &Path) -> bool {
+    matches!(
+        kind_of(path, Reader::load(data).as_ref()),
+        Some(Kind::Game { switch2: true, .. })
+    )
+}
+
 /// Takes the updates and DLCs out of `games` and gives each Switch game
-/// what it has of them (blocking: it reads the headers of files it has not
-/// seen yet). `data` is the app's data folder, where the keys are.
+/// what it has of them and the console it is for (blocking: it reads the
+/// headers of files it has not seen yet). `data` is the app's data folder, where the keys are.
 pub(crate) fn sort_out(games: &mut Vec<Game>, data: Option<&Path>) {
-    if !games.iter().any(|g| g.console == Console::Switch) {
+    if !games.iter().any(|g| g.console.is_switch()) {
         return;
     }
     let reader = data.and_then(Reader::load);
     let mut updates: BTreeMap<u64, Vec<Update>> = BTreeMap::new();
     let mut addons: BTreeMap<u64, Vec<Addon>> = BTreeMap::new();
-    let mut found: HashMap<PathBuf, (u64, u32, Option<String>)> = HashMap::new();
+    let mut found: HashMap<PathBuf, (Extras, bool)> = HashMap::new();
     games.retain(|game| {
-        if game.console != Console::Switch {
+        if !game.console.is_switch() {
             return true;
         }
         // An archived file can be read once it is unpacked; until then its
@@ -443,8 +493,15 @@ pub(crate) fn sort_out(games: &mut Vec<Game>, data: Option<&Path>) {
                 id,
                 version,
                 version_name,
+                switch2,
             }) => {
-                found.insert(game.path.clone(), (id, version, version_name));
+                let extras = Extras {
+                    id,
+                    version,
+                    version_name,
+                    ..Extras::default()
+                };
+                found.insert(game.path.clone(), (extras, switch2));
                 true
             }
             Some(Kind::Update {
@@ -452,12 +509,14 @@ pub(crate) fn sort_out(games: &mut Vec<Game>, data: Option<&Path>) {
                 version,
                 version_name,
                 generation,
+                switch2,
             }) => {
                 updates.entry(base).or_default().push(Update {
                     path: file,
                     version,
                     version_name,
                     generation,
+                    switch2,
                 });
                 false
             }
@@ -487,25 +546,48 @@ pub(crate) fn sort_out(games: &mut Vec<Game>, data: Option<&Path>) {
     for list in updates.values_mut() {
         list.sort_by_key(|update| std::cmp::Reverse(update.version));
     }
-    for game in games.iter_mut() {
-        let Some((id, version, version_name)) = found.remove(&game.path) else {
-            continue;
-        };
-        let mut own: Vec<Addon> = addons.get(&id).cloned().unwrap_or_default();
-        // The same DLC in two files counts once.
-        own.sort_by_key(|addon| addon.id);
-        own.dedup_by_key(|addon| addon.id);
-        for addon in &mut own {
-            addon.name = without_title(&addon.name, &game.title);
+    join_up(games, found, &updates, &addons);
+}
+
+/// Gives each Switch game what was `found` in its file, its `updates` and
+/// `addons` (by the game's id), and the console it is for.
+fn join_up(
+    games: &mut [Game],
+    mut found: HashMap<PathBuf, (Extras, bool)>,
+    updates: &BTreeMap<u64, Vec<Update>>,
+    addons: &BTreeMap<u64, Vec<Addon>>,
+) {
+    for game in games.iter_mut().filter(|game| game.console.is_switch()) {
+        let (extras, mut switch2) = found
+            .remove(&game.path)
+            .map_or((None, false), |(extras, switch2)| (Some(extras), switch2));
+        if let Some(mut extras) = extras {
+            extras.updates = updates.get(&extras.id).cloned().unwrap_or_default();
+            extras.addons = own_addons(addons, extras.id, &game.title);
+            // An update can turn a Switch game into its Switch 2 edition.
+            switch2 |= extras.update().is_some_and(|update| update.switch2);
+            game.extras = Some(extras);
         }
-        game.extras = Some(Extras {
-            id,
-            version,
-            version_name,
-            updates: updates.get(&id).cloned().unwrap_or_default(),
-            addons: own,
-        });
+        // What cannot be told apart is a Switch game.
+        game.console = if switch2 && cfg!(windows) {
+            Console::Switch2
+        } else {
+            Console::Switch
+        };
+        game.together = game.console.together();
     }
+}
+
+/// The DLCs of the game `id`, called `title`, by title id.
+fn own_addons(addons: &BTreeMap<u64, Vec<Addon>>, id: u64, title: &str) -> Vec<Addon> {
+    let mut own: Vec<Addon> = addons.get(&id).cloned().unwrap_or_default();
+    // The same DLC in two files counts once.
+    own.sort_by_key(|addon| addon.id);
+    own.dedup_by_key(|addon| addon.id);
+    for addon in &mut own {
+        addon.name = without_title(&addon.name, title);
+    }
+    own
 }
 
 /// A DLC's name without the game's in front ("Mario Kart 8 Deluxe -
@@ -545,6 +627,27 @@ pub(crate) fn check(extras: &Extras, newest: Option<u8>) -> Result<(), UpdateErr
         return Err(UpdateError::KeysTooOld);
     }
     Ok(())
+}
+
+/// The files Lichii has to read for the game's update and the DLCs not
+/// `disabled`, which it takes as they are. One file can hold several DLCs: it
+/// comes along while any of them is on. DLCs that need newer keys than those
+/// in place (`newest`) stay off.
+pub(crate) fn files(extras: &Extras, disabled: &BTreeSet<String>, newest: Option<u8>) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = extras
+        .update()
+        .map(|update| update.path.clone())
+        .into_iter()
+        .collect();
+    for addon in &extras.addons {
+        if Extras::enabled(addon, disabled)
+            && Some(addon.generation) <= newest
+            && !files.contains(&addon.path)
+        {
+            files.push(addon.path.clone());
+        }
+    }
+    files
 }
 
 /// Tells Ryubing (data folder `root`) to load the game's update and the
@@ -639,6 +742,7 @@ mod tests {
             archive: None,
             players: Players::default(),
             extras: None,
+            lichii: false,
         }
     }
 
@@ -663,7 +767,8 @@ mod tests {
                 base: GAME,
                 version: 0,
                 version_name: None,
-                generation: 0x11
+                generation: 0x11,
+                switch2: false,
             })
         );
         // Super Smash Bros. Ultimate's: the program has the game's own id.
@@ -678,7 +783,8 @@ mod tests {
                 base: GAME,
                 version: 0,
                 version_name: None,
-                generation: 7
+                generation: 7,
+                switch2: false,
             })
         );
         let both = dir.join("game-with-its-update.nsp");
@@ -772,6 +878,13 @@ mod tests {
             named(Path::new("MK8D DLC [0100152000023001].nsp")),
             Some(Kind::Addons { base: GAME, .. })
         ));
+        assert!(matches!(
+            named(Path::new("Update [0400123456780800].nsp")),
+            Some(Kind::Update {
+                base: 0x0400_1234_5678_0000,
+                ..
+            })
+        ));
         assert_eq!(named(Path::new("Mario Kart 8 Deluxe.nsp")), None);
         // Longer runs of digits are not title ids.
         assert_eq!(id_in("x0100152000022000aa"), None);
@@ -852,12 +965,14 @@ mod tests {
                     version: 0x30000,
                     version_name: Some("3.0.3".into()),
                     generation: 0x10,
+                    switch2: false,
                 },
                 Update {
                     path: dir.join("v2.nsp"),
                     version: 0x20000,
                     version_name: Some("2.4.0".into()),
                     generation: 0x0a,
+                    switch2: false,
                 },
             ],
             addons: vec![
@@ -877,6 +992,124 @@ mod tests {
                 },
             ],
         }
+    }
+
+    const AREA_KEY: [u8; 16] = [0x21; 16];
+    const SECTION_KEY: [u8; 16] = [0x43; 16];
+
+    /// A program's NCA whose files (`main.npdm` for the Switch 2 or not) are
+    /// encrypted as the real ones are, with made-up keys.
+    fn program_nca(id: u64, switch2: bool) -> Vec<u8> {
+        use aes::Aes128;
+        use aes::cipher::generic_array::GenericArray;
+        use aes::cipher::{BlockEncrypt as _, KeyInit as _};
+
+        let files = pfs0(&[
+            ("main", vec![1, 2, 3]),
+            ("main.npdm", crate::play::switch::npdm::tests::npdm(switch2)),
+        ]);
+        let encrypt = |key: &[u8; 16], block: [u8; 16]| -> [u8; 16] {
+            let mut block = GenericArray::from(block);
+            Aes128::new(GenericArray::from_slice(key)).encrypt_block(&mut block);
+            block.into()
+        };
+        let mut nca = vec![0u8; FULL_HEADER_LEN];
+        nca[0x200..0x204].copy_from_slice(b"NCA3");
+        nca[0x205] = PROGRAM;
+        nca[0x210..0x218].copy_from_slice(&id.to_le_bytes());
+        nca[0x220] = 1;
+        // Its one section starts right after the header, its files 0x200 in.
+        nca[0x240..0x244].copy_from_slice(&6u32.to_le_bytes());
+        nca[0x320..0x330].copy_from_slice(&encrypt(&AREA_KEY, SECTION_KEY));
+        nca[0x403] = 2;
+        nca[0x404] = 3;
+        nca[0x440..0x448].copy_from_slice(&0x200u64.to_le_bytes());
+        nca[0x540..0x548].copy_from_slice(&0x0102_0304_0506_0708u64.to_le_bytes());
+        nca::tests::seal(&mut nca);
+        let mut section = vec![0u8; 0x200];
+        section.extend(files);
+        section.resize(section.len().next_multiple_of(16), 0);
+        for (index, block) in section.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+            let mut counter = [0u8; 16];
+            counter[..8].copy_from_slice(&0x0102_0304_0506_0708u64.to_be_bytes());
+            counter[8..].copy_from_slice(&(0xC0 + index as u64).to_be_bytes());
+            for (byte, mask) in block.iter_mut().zip(encrypt(&SECTION_KEY, counter)) {
+                *byte ^= mask;
+            }
+        }
+        nca.extend(section);
+        nca
+    }
+
+    #[test]
+    fn a_games_program_tells_which_switch_it_is_for() -> io::Result<()> {
+        let dir = temp("switch2");
+        let games_dir = dir.join("games");
+        fs::create_dir_all(&games_dir)?;
+        let system = super::super::root(&dir).join("system");
+        fs::create_dir_all(&system)?;
+        fs::write(
+            system.join("prod.keys"),
+            format!(
+                "header_key = {}\nkey_area_key_application_00 = {}\n",
+                overlan_lobby::to_hex(&KEY),
+                overlan_lobby::to_hex(&AREA_KEY)
+            ),
+        )?;
+        let new: u64 = 0x0400_0000_0001_0000;
+        let write = |name: &str, id: u64, switch2: bool| {
+            fs::write(games_dir.join(name), pfs0(&[("p.nca", program_nca(id, switch2))]))
+        };
+        // The names say the opposite of what the files are.
+        write("A Switch game.nsp", new, true)?;
+        write("A Switch 2 game [NSW2].nsp", GAME, false)?;
+        write("An update.nsp", new | 0x800, true)?;
+        // One whose program cannot be read stays a Switch game.
+        nsp(
+            &games_dir.join("Unreadable.nsp"),
+            &[("p.nca", PROGRAM, GAME + 0x2000, 0)],
+        )?;
+        fs::write(
+            games_dir.join("Packed.nup"),
+            nup::tests::nup(&[(
+                new + 0x2000,
+                0,
+                0,
+                vec![(1, crate::play::switch::npdm::tests::npdm(true))],
+            )]),
+        )?;
+        let games = library::scan(&games_dir, Some(&dir), &BTreeMap::new(), &BTreeSet::new());
+        let found: BTreeMap<String, Console> = games
+            .iter()
+            .map(|game| (game.title.clone(), game.console))
+            .collect();
+        let switch2 = if cfg!(windows) {
+            Console::Switch2
+        } else {
+            Console::Switch
+        };
+        assert_eq!(found["A Switch game"], switch2);
+        assert_eq!(found["A Switch 2 game"], Console::Switch);
+        assert_eq!(found["Unreadable"], Console::Switch);
+        assert_eq!(found.get("Packed").copied(), cfg!(windows).then_some(switch2));
+        let first = games.iter().find(|game| game.title == "A Switch game");
+        assert_eq!(first.map(|game| game.together), Some(switch2.together()));
+        let updates = first
+            .and_then(|game| game.extras.as_ref())
+            .map(|e| e.updates.len());
+        assert_eq!(updates, Some(1), "its update is joined to it");
+        assert!(!found.contains_key("An update"));
+        assert!(is_switch2(&dir, &games_dir.join("A Switch game.nsp")));
+        // Without the keys nothing tells them apart but a NUP, which needs none.
+        fs::remove_file(system.join("prod.keys"))?;
+        let games = library::scan(&games_dir, Some(&dir), &BTreeMap::new(), &BTreeSet::new());
+        let still: Vec<&str> = games
+            .iter()
+            .filter(|game| game.console != Console::Switch)
+            .map(|game| game.title.as_str())
+            .collect();
+        assert_eq!(still, if cfg!(windows) { vec!["Packed"] } else { vec![] });
+        fs::remove_dir_all(dir)
     }
 
     #[test]
@@ -914,6 +1147,10 @@ mod tests {
         );
         assert_eq!(check(&extras, Some(0x0f)), Err(UpdateError::KeysTooOld));
         assert_eq!(check(&extras, Some(0x10)), Ok(()));
+        // Lichii reads the same choice as files.
+        let (update, pass) = (dir.join("v3.nsp"), dir.join("pass.nsp"));
+        assert_eq!(files(&extras, &off, Some(0x12)), [update.clone(), pass]);
+        assert_eq!(files(&extras, &off, Some(0x11)), [update], "both waves are off");
         fs::remove_dir_all(dir)
     }
 
@@ -972,6 +1209,7 @@ mod tests {
             version: 0,
             version_name: None,
             generation: 0x12,
+            switch2: false,
         };
         let mut extras = Extras {
             updates: vec![unread.clone()],

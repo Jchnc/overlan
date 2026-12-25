@@ -17,7 +17,7 @@ use overlan_ui::widget::dropdown::dropdown;
 use overlan_ui::widget::field::search_box;
 use overlan_ui::widget::kit::{Choice as ViewChoice, Tone, dot_of, player_marks, view_switch};
 use overlan_ui::widget::list::{ROW_PADDING, blank, columns, list_row, rows};
-use overlan_ui::widget::menu::{more_button, right_click};
+use overlan_ui::widget::menu::{anchored, more_button, right_click};
 use overlan_ui::widget::plane::card;
 use overlan_ui::widget::say;
 use overlan_ui::widget::scroll::scroll;
@@ -29,7 +29,7 @@ use overlan_ui::widget::truncate::truncate;
 
 use super::adding::import_card;
 use super::game::{play_way, together_way};
-use super::{Msg, Setup, Sort, State, View, busy_note, has_room, mode_mark, players_long, readiness};
+use super::{Msg, Setup, Sort, State, View, busy_note, game_readiness, has_room, mode_mark, players_long};
 use crate::i18n::{Key, Lang};
 use crate::play::catalog::Console;
 use crate::play::library::Game;
@@ -133,7 +133,7 @@ pub(super) fn title_bar<'a>(state: &'a State, ctx: &Ctx<'_>, setup: Setup<'a>) -
     let ready = state
         .games
         .iter()
-        .filter(|g| readiness(state, g.console).1 == Key::StatusReady)
+        .filter(|g| game_readiness(state, g).1 == Key::StatusReady)
         .count();
     // Until the first scan ends, "0 games" would be wrong.
     let summary = if state.scanning && state.games.is_empty() {
@@ -164,12 +164,17 @@ pub(super) fn title_bar<'a>(state: &'a State, ctx: &Ctx<'_>, setup: Setup<'a>) -
         folder_tip(lang, setup),
         Position::Bottom,
     );
+    let add = button(lang.t(Key::AddGames))
+        .icon(Icon::Plus)
+        .metrics(m)
+        .folded(ctx.frame.list < 540.0);
     let add = tip(
-        button(lang.t(Key::AddGames))
-            .icon(Icon::Plus)
-            .metrics(m)
-            .folded(ctx.frame.list < 540.0)
-            .on_press(Msg::PickGames),
+        // Only Windows runs the console whose games are folders.
+        if cfg!(windows) {
+            anchored(add.on_press(Msg::PickGames), Msg::AddMenu)
+        } else {
+            add.on_press(Msg::PickGames).into()
+        },
         lang.t(Key::AddGamesTip),
         Position::Bottom,
     );
@@ -302,7 +307,7 @@ fn room_card<'a>(state: &'a State, ctx: &Ctx<'_>, setup: Setup<'_>, member: &'a 
     .spacing(SPACE_MD)
     .align_y(Alignment::Center);
     if let Some(game) = game {
-        facts = facts.push(mode_mark(ctx, game.console, true));
+        facts = facts.push(mode_mark(ctx, game.runs_on(), true));
     }
     let art = game.and_then(|game| state.covers.get(&game.path));
     let line = row![
@@ -351,7 +356,7 @@ fn console_line(lang: Lang, game: &Game) -> String {
 
 /// What keeps the game from starting, if anything, in its color.
 fn attention<'a>(state: &State, ctx: &Ctx<'_>, game: &Game) -> Option<Element<'a, Msg>> {
-    let (tone, key) = readiness(state, game.console);
+    let (tone, key) = game_readiness(state, game);
     let tone = match tone {
         Tone::Success => return None,
         Tone::Neutral => color::TEXT_SOFT,
@@ -445,7 +450,7 @@ fn table<'a>(
         let mut cells = row![
             cover(art, COVER_CELL, art_height),
             container(name(state, ctx, game, compact)).width(name_width),
-            container(mode_mark(ctx, game.console, !tight)).width(mode_width),
+            container(mode_mark(ctx, game.runs_on(), !tight)).width(mode_width),
             container(tip(players, players_long(lang, game), Position::Top))
                 .width(players_width)
                 .align_x(Alignment::End),
@@ -485,7 +490,7 @@ fn quick_actions<'a>(
 ) -> Element<'a, Msg> {
     let lang = ctx.lang;
     let mut actions = row![].spacing(2).align_y(Alignment::Center);
-    if readiness(state, game.console).1 == Key::StatusReady {
+    if game_readiness(state, game).1 == Key::StatusReady {
         let small = |icon, key, way: Option<_>| {
             tip(
                 icon_button(icon)
@@ -499,9 +504,9 @@ fn quick_actions<'a>(
         actions = actions.push(small(
             Icon::Play,
             Key::WaySoloButton,
-            free.then(|| play_way(game.console)),
+            free.then(|| play_way(game.runs_on())),
         ));
-        if let Some(way) = together_way(game.console) {
+        if let Some(way) = together_way(game.runs_on()) {
             actions = actions.push(small(
                 Icon::Users,
                 Key::PlayCreate,
@@ -603,7 +608,7 @@ impl CardText {
             // Shaping rounds: a title that just fits may still wrap.
             wraps: width + 2.0 > room,
             title,
-            attention: readiness(state, game.console).0 != Tone::Success,
+            attention: game_readiness(state, game).0 != Tone::Success,
         }
     }
 

@@ -81,6 +81,8 @@ pub(crate) struct Player<'a> {
     /// The member lets Overlan Play queue diagnostic reports for the
     /// network's owner.
     pub(crate) diagnostics: bool,
+    /// Debug mode: the player says more in its log and keeps pictures.
+    pub(crate) debug: bool,
     /// This PC's address in the Overlan network, when it is connected: the
     /// host of a PSP game runs the ad hoc server there.
     pub(crate) address: Option<IpAddr>,
@@ -91,6 +93,9 @@ pub(crate) struct Player<'a> {
 /// it does not know) just ignores it and an older app (which sets nothing)
 /// leaves a newer player to the system's language.
 const LANGUAGE_VARIABLE: &str = "OVERLAN_LANG";
+
+/// Turns the player's debug mode on: the folder for its pictures.
+const DEBUG_VARIABLE: &str = "OVERLAN_PLAY_DEBUG";
 
 /// Overlan Play's own settings file (volume, shared picture quality).
 pub(crate) fn settings_file(data: &Path) -> PathBuf {
@@ -252,14 +257,23 @@ pub(crate) fn watch(
     )
 }
 
-/// The arguments to share the window of `program` (an emulator of its own,
-/// Ryubing) running `game`; `program_args` start the game in it.
+/// An emulator of its own whose window is shared.
+#[derive(Debug, Clone)]
+pub(crate) struct Program<'a> {
+    pub(crate) path: &'a Path,
+    /// What starts the game in it.
+    pub(crate) arguments: Vec<OsString>,
+    /// The UDP port it reads the friends' controllers from (Lichii); without
+    /// it, the program is told where to find them as it starts (Ryubing).
+    pub(crate) pads: Option<u16>,
+}
+
+/// The arguments to share the window of `program` running `game`.
 pub(crate) fn share_program_arguments(
     data: &Path,
     game: &Game,
     content: Option<&Content>,
-    program: &Path,
-    program_args: Vec<OsString>,
+    program: Program<'_>,
     player: Player<'_>,
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![
@@ -270,21 +284,27 @@ pub(crate) fn share_program_arguments(
         game.path.clone().into(),
         "--title".into(),
         game.title.clone().into(),
-        "--console".into(),
-        game.console.id().into(),
         "--settings".into(),
         settings_file(data).into(),
         "--players".into(),
         game.share_players().max(2).to_string().into(),
     ];
+    // Friends in a room of the Switch are told they can also play in their
+    // own Ryubing, which would never find a game that runs in Lichii.
+    if game.runs_on() == game.console {
+        args.extend(["--console".into(), game.console.id().into()]);
+    }
     if !player.name.is_empty() {
         args.extend(["--name".into(), player.name.into()]);
     }
     if let Some(json) = content.and_then(|content| serde_json::to_string(content).ok()) {
         args.extend(["--content".into(), json.into()]);
     }
-    args.extend(["--external".into(), program.into(), "--".into()]);
-    args.extend(program_args);
+    if let Some(port) = program.pads {
+        args.extend(["--external-pads".into(), port.to_string().into()]);
+    }
+    args.extend(["--external".into(), program.path.into(), "--".into()]);
+    args.extend(program.arguments);
     args
 }
 
@@ -295,36 +315,47 @@ pub(crate) fn share_program(
     data: &Path,
     game: &Game,
     content: Option<&Content>,
-    program: &Path,
-    program_args: Vec<OsString>,
+    program: Program<'_>,
     me: Player<'_>,
 ) -> io::Result<Child> {
-    tracing::info!(game = %game.title, program = %program.display(), "sharing a program's screen");
+    tracing::info!(game = %game.title, program = %program.path.display(), "sharing a program's screen");
     // This player has no window of its own to close: it is asked over its
     // input instead (see `close`).
-    let args = share_program_arguments(data, game, content, program, program_args, me);
-    logged(command(player, data, args, me.lang, me.diagnostics), data)?
+    let args = share_program_arguments(data, game, content, program, me);
+    logged(command(player, data, args, me), data)?
         .stdin(Stdio::piped())
         .spawn()
 }
 
 fn spawn(program: &Path, data: &Path, args: Vec<OsString>, me: Player<'_>) -> io::Result<Child> {
-    logged(command(program, data, args, me.lang, me.diagnostics), data)?.spawn()
+    logged(command(program, data, args, me), data)?.spawn()
 }
 
 /// `command` with its log in the data folder, started afresh.
 fn logged(mut command: Command, data: &Path) -> io::Result<Command> {
     let logs = data.join("logs");
     fs::create_dir_all(&logs)?;
+    // The logs of the two games before stay, for the debug file.
+    for (from, to) in [(1, 2), (0, 1)] {
+        let name = |n: u8| match n {
+            0 => logs.join("overlan-play.log"),
+            n => logs.join(format!("overlan-play.{n}.log")),
+        };
+        // (Nothing to keep, or another player still writes to it.)
+        let _ = fs::rename(name(from), name(to));
+    }
     command.stderr(File::create(logs.join("overlan-play.log"))?);
     Ok(command)
 }
 
 /// The player's command line and environment.
-fn command(player: &Path, data: &Path, args: Vec<OsString>, lang: Lang, diagnostics: bool) -> Command {
+fn command(player: &Path, data: &Path, args: Vec<OsString>, me: Player<'_>) -> Command {
     let mut command = Command::new(player);
-    command.args(args).env(LANGUAGE_VARIABLE, lang.code());
-    if diagnostics {
+    command.args(args).env(LANGUAGE_VARIABLE, me.lang.code());
+    if me.debug {
+        command.env(DEBUG_VARIABLE, crate::debug::folder(data));
+    }
+    if me.diagnostics {
         // Variables, like the language: an older player ignores them.
         command
             .env(
@@ -357,6 +388,7 @@ mod tests {
             archive: None,
             players: crate::play::players::Players::default(),
             extras: None,
+            lichii: false,
         }
     }
 
@@ -368,6 +400,7 @@ mod tests {
         name: "Jean",
         lang: Lang::En,
         diagnostics: false,
+        debug: false,
         address: None,
     };
 
@@ -378,8 +411,7 @@ mod tests {
                 Path::new("overlan-play"),
                 Path::new("data"),
                 Vec::new(),
-                lang,
-                false,
+                Player { lang, ..ME },
             );
             let value = command
                 .get_envs()
@@ -402,21 +434,20 @@ mod tests {
                 .and_then(|(_, value)| value)
                 .map(|value| value.to_string_lossy().into_owned())
         };
-        let off = command(
-            Path::new("overlan-play"),
-            Path::new("data"),
-            Vec::new(),
-            Lang::En,
-            false,
-        );
+        let off = command(Path::new("overlan-play"), Path::new("data"), Vec::new(), ME);
         assert_eq!(var(&off, "OVERLAN_DIAG_DIR"), None);
+        assert_eq!(var(&off, DEBUG_VARIABLE), None);
         let on = command(
             Path::new("overlan-play"),
             Path::new("data"),
             Vec::new(),
-            Lang::En,
-            true,
+            Player {
+                diagnostics: true,
+                debug: true,
+                ..ME
+            },
         );
+        assert!(var(&on, DEBUG_VARIABLE).is_some_and(|dir| dir.ends_with("debug")));
         assert!(var(&on, "OVERLAN_DIAG_DIR").is_some_and(|dir| dir.ends_with("outbox")));
         assert!(var(&on, "OVERLAN_DIAG_LOG").is_some_and(|log| log.ends_with("overlan-play.log")));
     }
@@ -590,12 +621,15 @@ mod tests {
             data,
             &kart,
             Some(&content),
-            &program,
-            vec![
-                "--root-data-dir".into(),
-                "switch".into(),
-                kart.path.clone().into(),
-            ],
+            Program {
+                path: &program,
+                arguments: vec![
+                    "--root-data-dir".into(),
+                    "switch".into(),
+                    kart.path.clone().into(),
+                ],
+                pads: None,
+            },
             ME,
         ));
         assert_eq!(&args[..3], ["--host", "--mode", "share"]);
@@ -613,6 +647,55 @@ mod tests {
         let tail = ["--external", program.as_str(), "--", "--root-data-dir", "switch"];
         assert_eq!(&args[args.len() - 6..args.len() - 1], tail);
         assert!(args[args.len() - 1].ends_with("Kart.nsp"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_switch_2_game_is_shared_from_lichii_with_a_port_for_the_controllers() {
+        let game = Game {
+            path: PathBuf::from("Kart.nup"),
+            console: Console::Switch2,
+            together: Console::Switch2.together(),
+            ..game()
+        };
+        let args = text(&share_program_arguments(
+            Path::new("data"),
+            &game,
+            None,
+            Program {
+                path: Path::new("lichii.exe"),
+                arguments: vec!["Kart.nup".into()],
+                pads: Some(40_123),
+            },
+            ME,
+        ));
+        assert!(args.windows(2).any(|w| w == ["--external-pads", "40123"]));
+        assert!(args.windows(2).any(|w| w == ["--players", "4"]));
+        assert_eq!(
+            args[args.len() - 4..],
+            ["--external", "lichii.exe", "--", "Kart.nup"]
+        );
+        assert!(args.windows(2).any(|w| w == ["--console", "nsw2"]));
+        // A Switch game in Lichii does not offer friends their own Ryubing.
+        let picked = Game {
+            console: Console::Switch,
+            lichii: true,
+            ..game
+        };
+        let program = Program {
+            path: Path::new("lichii.exe"),
+            arguments: Vec::new(),
+            pads: Some(40_123),
+        };
+        let args = text(&share_program_arguments(
+            Path::new("data"),
+            &picked,
+            None,
+            program,
+            ME,
+        ));
+        assert!(!args.iter().any(|a| a == "--console"));
+        assert!(args.windows(2).any(|w| w == ["--players", "4"]));
     }
 
     #[test]

@@ -232,7 +232,7 @@ pub(super) fn about<'a>(state: &'a State, ctx: &Ctx<'_>, console: Console) -> El
     let body = column![card(what)]
         .push(
             (status != Key::StatusReady && status != Key::StatusNotInstalled)
-                .then(|| missing(state, ctx, console))
+                .then(|| missing(state, ctx, console, state.switch_missing(console)))
                 .flatten(),
         )
         .push(section(m, lang.t(Key::PropOnline), card(online)))

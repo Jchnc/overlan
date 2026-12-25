@@ -23,11 +23,11 @@ pub(crate) const UDP_PORT: u16 = 7310;
 pub(crate) struct Args {
     /// The emulator core (libretro .dll / .so). Not needed to watch a
     /// shared screen.
-    #[arg(long, required_unless_present_any = ["join", "external"])]
+    #[arg(long, required_unless_present_any = ["join", "external", "list_pads"])]
     pub(crate) core: Option<PathBuf>,
 
     /// The game file. Not needed to watch a shared screen.
-    #[arg(long, required_unless_present = "join")]
+    #[arg(long, required_unless_present_any = ["join", "list_pads"])]
     pub(crate) game: Option<PathBuf>,
 
     /// BIOS and other system files the core may need.
@@ -142,6 +142,12 @@ pub(crate) struct Args {
     #[arg(long, requires = "host", conflicts_with = "core")]
     pub(crate) external: Option<PathBuf>,
 
+    /// The external program reads the friends' controllers from this UDP port
+    /// of this PC (the DSU protocol), instead of taking Overlan's options:
+    /// Lichii.
+    #[arg(long, requires = "external", value_parser = clap::value_parser!(u16).range(1..))]
+    pub(crate) external_pads: Option<u16>,
+
     /// The external program's arguments (after `--`).
     #[arg(last = true, requires = "external")]
     pub(crate) external_arguments: Vec<std::ffi::OsString>,
@@ -151,6 +157,11 @@ pub(crate) struct Args {
     /// their own compare it with theirs.
     #[arg(long, hide = true, requires = "external", value_parser = parse_content)]
     pub(crate) content: Option<Content>,
+
+    /// Lists the connected controllers, one `pad <SDL mapping>` per line, for
+    /// an emulator that is told which one to use.
+    #[arg(long, hide = true)]
+    pub(crate) list_pads: bool,
 
     /// Runs the linked DS consoles without a window, driven by this script
     /// (a test of the DS link; see `pairtest.rs`).
@@ -218,8 +229,10 @@ impl Args {
             settings: None,
             synctest: false,
             external: None,
+            external_pads: None,
             external_arguments: Vec::new(),
             content: None,
+            list_pads: false,
             pair_test: None,
             lag_test: None,
             lang: None,
@@ -366,6 +379,30 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn listing_the_controllers_needs_nothing_else() {
+        assert!(Args::try_parse_from(["overlan-play", "--list-pads"]).is_ok_and(|args| args.list_pads));
+        let shared = |port: &str| {
+            Args::try_parse_from([
+                "overlan-play",
+                "--host",
+                "--game",
+                "g.nup",
+                "--external-pads",
+                port,
+                "--external",
+                "lichii.exe",
+                "--",
+                "-f",
+                "g.nup",
+            ])
+        };
+        let args = shared("40123").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(args.external_pads, Some(40_123));
+        assert_eq!(args.external_arguments, ["-f", "g.nup"]);
+        assert!(shared("0").is_err());
     }
 
     #[test]

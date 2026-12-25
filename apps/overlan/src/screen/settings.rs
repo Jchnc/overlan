@@ -151,6 +151,7 @@ pub(crate) enum Item {
     /// The report to copy.
     Report,
     Diagnostics,
+    Debug,
     Problem,
     App,
     Service,
@@ -205,6 +206,8 @@ pub(crate) enum Msg {
     SetUpSwitch,
     Covers(bool),
     Diagnostics(bool),
+    Debug(bool),
+    SaveDebug,
     ProblemText(String),
     SendProblem,
     Volume(f32),
@@ -332,6 +335,12 @@ impl State {
             Msg::SetUpSwitch => Some(Action::Play(vec![Request::SetUpSwitch])),
             Msg::Covers(on) => Some(Action::SetCovers(on)),
             Msg::Diagnostics(on) => Some(Action::SetDiagnostics(on)),
+            Msg::Debug(on) => Some(Action::SetDebug(on)),
+            Msg::SaveDebug => {
+                Some(Action::SaveDebug(snapshot.map_or_else(String::new, |s| {
+                    crate::report::build(s, APP_VERSION)
+                })))
+            }
             Msg::ProblemText(text) => {
                 self.problem = text.chars().take(MAX_PROBLEM_CHARS).collect();
                 None

@@ -1915,6 +1915,44 @@ fn title(game: &str, status: &Status) -> String {
     }
 }
 
+/// A scripted change of quality (see [`quality_script`]).
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Watch(Preference),
+    Host(Quality),
+    /// Opens the menu on the quality entry (for screenshots).
+    Menu,
+}
+
+/// Test knob `OVERLAN_PLAY_TEST_QUALITY=<seconds>:<auto|max|saver|host-auto|host-high|host-medium|host-low>,…`:
+/// the viewer's (or the host's) quality changes as if chosen from the menu at
+/// those seconds.
+fn quality_script() -> Vec<(Duration, Step)> {
+    let Ok(text) = std::env::var("OVERLAN_PLAY_TEST_QUALITY") else {
+        return Vec::new();
+    };
+    let mut script: Vec<(Duration, Step)> = text
+        .split(',')
+        .filter_map(|step| {
+            let (seconds, name) = step.split_once(':')?;
+            let step = match name.trim() {
+                "auto" => Step::Watch(Preference::Auto),
+                "max" => Step::Watch(Preference::Max),
+                "saver" => Step::Watch(Preference::Saver),
+                "host-auto" => Step::Host(Quality::Auto),
+                "host-high" => Step::Host(Quality::High),
+                "host-medium" => Step::Host(Quality::Medium),
+                "host-low" => Step::Host(Quality::Low),
+                "menu" => Step::Menu,
+                _ => return None,
+            };
+            Some((Duration::from_secs_f64(seconds.trim().parse().ok()?), step))
+        })
+        .collect();
+    script.sort_by_key(|(at, _)| *at);
+    script
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2065,42 +2103,4 @@ mod tests {
         assert_eq!(frame_time(0.0), Duration::from_secs_f64(1.0 / 60.0));
         assert_eq!(frame_time(f64::NAN), Duration::from_secs_f64(1.0 / 60.0));
     }
-}
-
-/// A scripted change of quality (see [`quality_script`]).
-#[derive(Debug, Clone, Copy)]
-enum Step {
-    Watch(Preference),
-    Host(Quality),
-    /// Opens the menu on the quality entry (for screenshots).
-    Menu,
-}
-
-/// Test knob `OVERLAN_PLAY_TEST_QUALITY=<seconds>:<auto|max|saver|host-auto|host-high|host-medium|host-low>,…`:
-/// the viewer's (or the host's) quality changes as if chosen from the menu at
-/// those seconds.
-fn quality_script() -> Vec<(Duration, Step)> {
-    let Ok(text) = std::env::var("OVERLAN_PLAY_TEST_QUALITY") else {
-        return Vec::new();
-    };
-    let mut script: Vec<(Duration, Step)> = text
-        .split(',')
-        .filter_map(|step| {
-            let (seconds, name) = step.split_once(':')?;
-            let step = match name.trim() {
-                "auto" => Step::Watch(Preference::Auto),
-                "max" => Step::Watch(Preference::Max),
-                "saver" => Step::Watch(Preference::Saver),
-                "host-auto" => Step::Host(Quality::Auto),
-                "host-high" => Step::Host(Quality::High),
-                "host-medium" => Step::Host(Quality::Medium),
-                "host-low" => Step::Host(Quality::Low),
-                "menu" => Step::Menu,
-                _ => return None,
-            };
-            Some((Duration::from_secs_f64(seconds.trim().parse().ok()?), step))
-        })
-        .collect();
-    script.sort_by_key(|(at, _)| *at);
-    script
 }

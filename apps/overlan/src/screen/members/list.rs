@@ -764,7 +764,7 @@ pub(super) fn game_card<'a>(v: View<'a>, member: &'a Member) -> Option<Element<'
                 .align_y(Alignment::Center),
             );
         if let Some(game) = v.library.game_titled(title) {
-            let (icon, mode, _) = play::mode_look(game.console);
+            let (icon, mode, _) = play::mode_look(game.runs_on());
             let players = lang.tf(Key::PlayersUpToLong, &[("n", &game.max_players().to_string())]);
             about = about
                 .push(

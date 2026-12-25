@@ -317,12 +317,13 @@ sends diagnostics to the network's own server (never to a third party):
   one counter in a fixed table per frame and a look at the session's own
   numbers every 5 seconds; nothing is measured twice, nothing touches the disk
   or the network while the game runs.
-- **Switch game summary**, written by the app when a Switch game played with
-  one's own copy ends (it runs in Ryubing alone, without Overlan Play): title,
+- **Switch game summary**, written by the app when a Switch or Switch 2 game
+  played alone ends (it runs in its emulator, without Overlan Play): title,
   length, ping, jitter, loss and route per member online (sampled from the
   service once a second), and from Ryubing's log the graphics card, the frame
   rate (Overlan's build writes it every ten seconds with `--overlan-stats`),
-  the times the game waited for the graphics card, and its warnings.
+  the times the game waited for the graphics card, and its warnings (from
+  Lichii's log only the graphics card and its errors).
 - **Connection during a game**: while a game is open the service logs the
   round trip, jitter, loss and path to every member online once a minute, so
   the end of its log (which reports carry) shows the connection the game had.

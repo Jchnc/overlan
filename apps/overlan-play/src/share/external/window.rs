@@ -1,6 +1,6 @@
 //! Finding the shared program's picture on screen: its main window and,
-//! inside it, the area the game is drawn in (Ryubing draws into a child
-//! window titled `NativeWindow`, below its menu and above its status bar).
+//! inside it, the area the game is drawn in: a child window, below the
+//! program's menu and above its status bar.
 
 #![allow(unsafe_code)] // Windows APIs
 
@@ -13,8 +13,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
-/// The title of the child window Ryubing draws the game in.
-const RENDER_TITLE: &str = "NativeWindow";
+/// The titles of the child windows Ryubing and Lichii draw the game in
+/// (Lichii's appears with the first picture; its main window's title starts
+/// the same, but it is nobody's child).
+pub(crate) const RYUBING: &str = "NativeWindow";
+pub(crate) const LICHII: &str = "Lichii";
 
 /// A window handle that may cross threads (only its number is kept).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,9 +55,14 @@ pub(crate) struct Area {
     pub(crate) height: u32,
 }
 
-/// The window of process `pid` showing a game, if one is on screen yet.
-pub(crate) fn find(pid: u32) -> Option<Target> {
-    let mut search = Search { pid, found: None };
+/// The window of process `pid` showing a game in a child window titled
+/// `render`, if one is on screen yet.
+pub(crate) fn find(pid: u32, render: &'static str) -> Option<Target> {
+    let mut search = Search {
+        pid,
+        render,
+        found: None,
+    };
     // SAFETY: the callback only runs during the call, with `search` alive.
     unsafe {
         let _ = EnumWindows(Some(each_window), LPARAM(&raw mut search as isize));
@@ -99,6 +107,7 @@ unsafe extern "system" fn ask_window(hwnd: HWND, data: LPARAM) -> BOOL {
 
 struct Search {
     pid: u32,
+    render: &'static str,
     found: Option<Target>,
 }
 
@@ -113,12 +122,15 @@ unsafe extern "system" fn each_window(hwnd: HWND, data: LPARAM) -> BOOL {
             return true.into();
         }
     }
-    let mut render = None;
-    // SAFETY: as above, `render` outlives the call.
+    let mut child = Child {
+        title: search.render,
+        found: None,
+    };
+    // SAFETY: as above, `child` outlives the call.
     unsafe {
-        let _ = EnumChildWindows(Some(hwnd), Some(each_child), LPARAM(&raw mut render as isize));
+        let _ = EnumChildWindows(Some(hwnd), Some(each_child), LPARAM(&raw mut child as isize));
     }
-    match render {
+    match child.found {
         Some(render) => {
             search.found = Some(Target {
                 main: Handle::of(hwnd),
@@ -130,16 +142,22 @@ unsafe extern "system" fn each_window(hwnd: HWND, data: LPARAM) -> BOOL {
     }
 }
 
+/// The child window looked for.
+struct Child {
+    title: &'static str,
+    found: Option<Handle>,
+}
+
 unsafe extern "system" fn each_child(hwnd: HWND, data: LPARAM) -> BOOL {
-    // SAFETY: `data` is the `Option<Handle>` given to `EnumChildWindows`.
-    let found = unsafe { &mut *(data.0 as *mut Option<Handle>) };
+    // SAFETY: `data` is the `Child` given to `EnumChildWindows`.
+    let child = unsafe { &mut *(data.0 as *mut Child) };
     let mut title = [0u16; 32];
     // SAFETY: the buffer is ours.
     let len = unsafe { GetWindowTextW(hwnd, &mut title) };
     let title = String::from_utf16_lossy(&title[..usize::try_from(len).unwrap_or(0)]);
     // SAFETY: plain query.
-    if title == RENDER_TITLE && unsafe { IsWindowVisible(hwnd) }.as_bool() {
-        *found = Some(Handle::of(hwnd));
+    if title == child.title && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        child.found = Some(Handle::of(hwnd));
         return false.into();
     }
     true.into()
@@ -202,6 +220,28 @@ fn clip(x: i32, y: i32, width: i32, height: i32, size: (u32, u32)) -> Option<Are
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Finds the game in the window of the process in `OVERLAN_TEST_PID`, a
+    /// running Lichii, on the desktop this test runs on.
+    #[test]
+    #[ignore = "needs Lichii running a game"]
+    #[allow(clippy::print_stdout)] // a report for the person running it
+    fn real_window() {
+        let pid = std::env::var("OVERLAN_TEST_PID")
+            .ok()
+            .and_then(|pid| pid.parse().ok())
+            .unwrap_or_else(|| panic!("set OVERLAN_TEST_PID"));
+        let target = find(pid, LICHII).unwrap_or_else(|| panic!("no window"));
+        assert_ne!(target.main, target.render);
+        assert_eq!(find(pid, RYUBING), None);
+        let mut frame = RECT::default();
+        // SAFETY: a plain query into our own structure.
+        unsafe { GetClientRect(target.main.hwnd(), &raw mut frame) }.unwrap_or_else(|e| panic!("{e}"));
+        let size = (frame.right.unsigned_abs(), frame.bottom.unsigned_abs());
+        let area = target.area(size);
+        println!("window {size:?}, game {area:?}, minimized {}", target.minimized());
+        assert!(area.is_some());
+    }
 
     #[test]
     fn the_area_stays_inside_the_picture() {

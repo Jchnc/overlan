@@ -30,6 +30,7 @@ use overlan_ui::widget::tooltip::{Position, explain_with};
 use overlan_ui::widget::truncate::truncate;
 
 pub(crate) use adding::drop_overlay;
+pub(crate) use game::play_way;
 
 use super::Ctx;
 use super::shell::{panel, split, wrapped};
@@ -51,6 +52,8 @@ pub(crate) enum Request {
     PickFolder,
     /// Choose games to copy into the library.
     PickGames,
+    /// Choose the folder of a game kept as a folder.
+    PickGameFolder,
     /// Stop copying games into the library.
     CancelImport,
     /// Scan the games folder again.
@@ -77,6 +80,11 @@ pub(crate) enum Request {
     Players {
         key: String,
         players: Option<u8>,
+    },
+    /// Keep that the Switch game under `key` runs in Lichii, or in Ryubing.
+    Lichii {
+        key: String,
+        on: bool,
     },
     /// Keep the Switch DLCs the user switched off (see
     /// `switch::content::addon_key`).
@@ -129,6 +137,9 @@ pub(crate) enum Sort {
 pub(crate) enum Msg {
     PickFolder,
     PickGames,
+    PickGameFolder,
+    /// Offer what can be added, in a menu under the button.
+    AddMenu(Rectangle),
     CancelImport,
     Rescan,
     Search(String),
@@ -153,6 +164,8 @@ pub(crate) enum Msg {
     /// The user's own number of players for a game, or `None` for the
     /// app's.
     Players(usize, Option<u8>),
+    /// Run a Switch game in Lichii, or in Ryubing.
+    Lichii(usize, bool),
     /// Switch a game's DLC (by title id) on or off.
     Dlc(u64, bool),
     /// Show or hide the list of a Switch game's updates and DLCs.
@@ -212,10 +225,13 @@ pub(crate) struct State {
 }
 
 impl State {
+    #[allow(clippy::too_many_lines)] // one short arm for each message
     pub(crate) fn update(&mut self, msg: Msg) -> Option<Action> {
         let request = match msg {
             Msg::PickFolder => Request::PickFolder,
             Msg::PickGames => Request::PickGames,
+            Msg::PickGameFolder => Request::PickGameFolder,
+            Msg::AddMenu(at) => return Some(Action::OpenMenu(at, MenuTarget::AddGames)),
             Msg::CancelImport => Request::CancelImport,
             Msg::Rescan => Request::Rescan,
             Msg::Search(query) => {
@@ -285,6 +301,14 @@ impl State {
                 Request::Players {
                     key: game.choice_key(),
                     players: game.players.chosen(),
+                }
+            }
+            Msg::Lichii(index, on) => {
+                let game = self.games.get_mut(index).filter(|game| game.picks_emulator())?;
+                game.pick_lichii(on);
+                Request::Lichii {
+                    key: game.choice_key(),
+                    on,
                 }
             }
             Msg::Dlc(id, on) => {
@@ -376,9 +400,12 @@ impl State {
     /// What the Switch still needs of the user's files (for other
     /// consoles, nothing).
     pub(crate) fn switch_missing(&self, console: Console) -> Option<Missing> {
-        (console == Console::Switch)
-            .then(|| self.switch.missing())
-            .flatten()
+        console.is_switch().then(|| self.switch.missing()).flatten()
+    }
+
+    /// What `game` still needs of the user's Switch files.
+    pub(crate) fn files_missing(&self, game: &Game) -> Option<Missing> {
+        game.needs_switch_files().then(|| self.switch.missing()).flatten()
     }
 
     /// Something is downloading or a game room is being looked into (the
@@ -519,13 +546,22 @@ pub(crate) fn view<'a>(
 
 /// Whether a game can start, and if not, what is missing.
 pub(crate) fn readiness(state: &State, console: Console) -> (Tone, Key) {
+    readiness_with(state, console, state.switch_missing(console))
+}
+
+/// Whether `game` can start, and if not, what is missing.
+pub(crate) fn game_readiness(state: &State, game: &Game) -> (Tone, Key) {
+    readiness_with(state, game.runs_on(), state.files_missing(game))
+}
+
+fn readiness_with(state: &State, console: Console, files: Option<Missing>) -> (Tone, Key) {
     if state.installing.contains(&console) {
         (Tone::Neutral, Key::StatusInstalling)
     } else if !state.installed.contains(&console) {
         (Tone::Warn, Key::StatusNotInstalled)
     } else if state.needs_bios(console) {
         (Tone::Warn, Key::StatusNeedsBios)
-    } else if let Some(missing) = state.switch_missing(console) {
+    } else if let Some(missing) = files {
         match missing {
             Missing::NewerKeys => (Tone::Warn, Key::StatusNeedsNewerKeys),
             Missing::Keys | Missing::Firmware => (Tone::Warn, Key::StatusNeedsSwitchFiles),
@@ -640,6 +676,7 @@ mod tests {
             archive: None,
             players: crate::play::players::Players::default(),
             extras: None,
+            lichii: false,
         }
     }
 
@@ -811,6 +848,35 @@ mod tests {
             state.update(Msg::SetUpSwitch),
             Some(Action::Play(vec![Request::SetUpSwitch]))
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn picking_an_emulator_changes_what_the_game_needs_and_is_kept() {
+        let mut state = State::default();
+        state.installed.insert(Console::Switch);
+        state.switch.keys = Some(0x13);
+        state.update(Msg::Event(Event::Scanned(vec![
+            game("Kart", Console::Switch),
+            game("Zelda", Console::Snes),
+        ])));
+        assert_eq!(
+            state.update(Msg::Lichii(0, true)),
+            Some(Action::Play(vec![Request::Lichii {
+                key: "switch/kart".into(),
+                on: true
+            }]))
+        );
+        let kart = state.games[0].clone();
+        assert_eq!(kart.runs_on(), Console::Switch2);
+        assert_eq!(
+            game_readiness(&state, &kart).1,
+            Key::StatusNotInstalled,
+            "Lichii is not here"
+        );
+        state.update(Msg::Lichii(0, false));
+        assert_eq!(state.games[0], game("Kart", Console::Switch), "as it was");
+        assert_eq!(state.update(Msg::Lichii(1, true)), None, "a SNES game has one");
     }
 
     #[test]

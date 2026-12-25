@@ -18,6 +18,7 @@
 pub(crate) mod capture;
 mod database;
 mod fake;
+pub(crate) mod list;
 pub(crate) mod mapping;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

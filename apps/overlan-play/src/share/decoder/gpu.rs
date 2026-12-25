@@ -32,6 +32,7 @@ use windows::core::{GUID, Interface};
 
 use super::enhance::{self, Target};
 use super::surface::{Image, Pool, Surface, interop_works};
+use super::watch::{self, Watch};
 use crate::libretro::host::Frame;
 
 /// How long the graphics card may take over a picture before it counts as hung.
@@ -70,7 +71,11 @@ pub(super) struct Gpu {
     pub(super) name: String,
     /// The pictures go to the window, which may want them enlarged.
     enhance: bool,
-    nvidia: bool,
+    watch: Watch,
+    /// Draws into the shared texture itself, as drivers may not notice: only
+    /// to test that the window finds out.
+    #[cfg(test)]
+    no_detour: bool,
     /// The card enlarges pictures with RTX Video Super Resolution (until it
     /// refuses).
     rtx: bool,
@@ -96,11 +101,12 @@ struct Converter {
     processor: ID3D11VideoProcessor,
     crop: Crop,
     size: (u32, u32),
-    /// Where NVIDIA's cards draw first. Its OpenGL driver never sees what the
+    /// Where the card draws first. An OpenGL driver may never see what the
     /// video processor writes into a shared texture (it goes on showing what
     /// was there when the texture was registered: two old pictures in turn),
-    /// but it does see a copy.
-    detour: Option<Image>,
+    /// but it does see a copy. Measured on NVIDIA's; an AMD card's player
+    /// reports the same, and a copy costs next to nothing on any card.
+    detour: Image,
 }
 
 impl Gpu {
@@ -120,7 +126,9 @@ impl Gpu {
             video_context,
             video_device,
             enhance: false,
-            nvidia: vendor == NVIDIA,
+            watch: Watch::default(),
+            #[cfg(test)]
+            no_detour: false,
             rtx: vendor == NVIDIA && name.contains("RTX"),
             target: Target::default(),
             name,
@@ -230,16 +238,31 @@ impl Gpu {
                 pInputSurface: ManuallyDrop::new(view),
                 ..Default::default()
             };
-            let blt = self.video_context.VideoProcessorBlt(
-                &converter.processor,
-                &converter.detour.as_ref().unwrap_or(surface.image_of()).view,
-                0,
-                std::slice::from_ref(&stream),
-            );
+            let blt = |to: &Image| {
+                (self.video_context).VideoProcessorBlt(
+                    &converter.processor,
+                    &to.view,
+                    0,
+                    std::slice::from_ref(&stream),
+                )
+            };
+            let done = blt(&converter.detour);
+            #[cfg(test)]
+            let direct = self.no_detour;
+            #[cfg(not(test))]
+            let direct = false;
+            if direct {
+                let _ = blt(surface.image_of());
+            } else {
+                self.context
+                    .CopyResource(surface.texture(), &converter.detour.texture);
+            }
             drop(ManuallyDrop::into_inner(stream.pInputSurface));
-            blt.context("cannot convert the picture")?;
-            if let Some(detour) = &converter.detour {
-                self.context.CopyResource(surface.texture(), &detour.texture);
+            done.context("cannot convert the picture")?;
+            if self.watch.due()
+                && let Ok(strip) = watch::strip(&self.device, &self.context, &converter.detour.texture, size)
+            {
+                surface.set_strip(strip);
             }
             // Hand the commands to the card now: the window waits for them.
             self.context.Flush();
@@ -321,11 +344,7 @@ impl Gpu {
                     .ok()
                     .context("no RTX Video Super Resolution")?;
             }
-            let detour = if self.nvidia {
-                Some(make_image(&self.device, &self.video_device, &enumerator, size)?)
-            } else {
-                None
-            };
+            let detour = make_image(&self.device, &self.video_device, &enumerator, size)?;
             Ok(Converter {
                 enumerator,
                 processor,
@@ -563,6 +582,16 @@ impl Greys {
 
     pub(crate) fn rtx(&self) -> bool {
         self.gpu.rtx
+    }
+
+    /// As a driver that does not see the video processor's work gets them.
+    pub(crate) fn without_detour(mut self) -> Self {
+        self.gpu.no_detour = true;
+        self
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.gpu.name
     }
 
     /// A picture of `luma` (16 to 235), enlarged to `larger` by the card.

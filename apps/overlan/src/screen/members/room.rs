@@ -75,7 +75,7 @@ fn game<'a>(v: View<'a>, room: Room<'a>, address: Option<String>) -> Element<'a,
         note: String::new(),
     }];
     if let Some(game) = v.library.game_titled(room.title) {
-        let (_, mode, _) = play::mode_look(game.console);
+        let (_, mode, _) = play::mode_look(game.runs_on());
         list.push(fact(m, lang.t(Key::PropConsole), game.console.name(), ""));
         list.push(fact(m, lang.t(Key::PropOnline), lang.t(mode), ""));
     }

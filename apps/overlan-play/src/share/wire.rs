@@ -67,6 +67,11 @@ const KIND_HEVC: u8 = 0x85;
 /// Whether a viewer's PC keeps up with the stream ([`Packet::PcSlow`]). Older
 /// hosts ignore it.
 const KIND_PC_SLOW: u8 = 0x86;
+/// How the pictures do at a viewer, in words ([`Packet::Note`]). Older hosts
+/// ignore it.
+const KIND_NOTE: u8 = 0x87;
+/// The longest note, in bytes.
+pub(crate) const MAX_NOTE: usize = 1000;
 
 /// Offers append a nonce to the v3 input old hosts already understand.
 /// Only echoing a fresh host challenge confirms both the seat and RGB support.
@@ -335,6 +340,11 @@ pub(crate) enum Packet<'a> {
         /// in milliseconds: a queue building up somewhere on the way.
         queued_ms: u16,
     },
+    /// Figures of a viewer for the host's log (`name=value` pairs, every few
+    /// seconds): only ever written down.
+    Note {
+        text: &'a str,
+    },
 }
 
 impl Packet<'_> {
@@ -491,6 +501,10 @@ impl Packet<'_> {
                 out.extend_from_slice(&loss_permille.to_le_bytes());
                 out.extend_from_slice(&queued_ms.to_le_bytes());
             }
+            Self::Note { text } => {
+                out.push(KIND_NOTE);
+                out.extend_from_slice(&text.as_bytes()[..text.floor_char_boundary(MAX_NOTE)]);
+            }
         }
         out
     }
@@ -613,6 +627,9 @@ impl Packet<'_> {
             KIND_REPORT => Packet::Report {
                 loss_permille: u16_at(0)?,
                 queued_ms: u16_at(2)?,
+            },
+            KIND_NOTE if body.len() <= MAX_NOTE => Packet::Note {
+                text: std::str::from_utf8(body).ok()?,
             },
             _ => return None,
         })
@@ -921,6 +938,9 @@ mod tests {
                 loss_permille: 30,
                 queued_ms: 12,
             },
+            Packet::Note {
+                text: "fps=60.0 card=\"Radeon\"",
+            },
             Packet::Challenge { client: 11, seat: 22 },
             Packet::Confirmed { client: 33, seat: 44 },
             Packet::Leave { seat: 55 },
@@ -928,6 +948,21 @@ mod tests {
         for packet in packets {
             assert_eq!(Packet::decode(&packet.encode()), Some(packet.clone()));
         }
+    }
+
+    #[test]
+    fn a_note_is_cut_between_characters_and_a_longer_one_refused() {
+        let long = "\u{f1}".repeat(MAX_NOTE);
+        let sent = Packet::Note { text: &long }.encode();
+        let Some(Packet::Note { text }) = Packet::decode(&sent) else {
+            panic!("a note");
+        };
+        assert_eq!(text.len(), MAX_NOTE);
+        let mut longer = sent;
+        longer.push(b'a');
+        assert_eq!(Packet::decode(&longer), None);
+        let broken = [&longer[..4], &[0xff, 0xfe]].concat();
+        assert_eq!(Packet::decode(&broken), None);
     }
 
     #[test]

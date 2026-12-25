@@ -7,6 +7,8 @@
 //! - A game is copied (never moved) to `<games>/<console folder>/`; a disc
 //!   kept as a `.cue` with its tracks gets a folder of its own, so the
 //!   tracks stay next to their sheet.
+//! - A Switch 2 game kept as a folder (see [`unpacked`]) is not copied: it can
+//!   be hundreds of thousands of files. The games folder gets a link to it.
 //! - A game already in the library (same file name and size) is skipped.
 //! - Every file is written under a temporary name and renamed when
 //!   complete, so a half-copied game never shows up in the library; a
@@ -27,7 +29,7 @@ use super::catalog::Console;
 use super::library::{clean_title, console_of};
 use super::switch::firmware;
 use super::switch::keys::{self, KeysError};
-use super::switch::{self, Setup, SetupError};
+use super::switch::{self, Setup, SetupError, link, unpacked};
 
 /// How deep dropped folders are looked through.
 const MAX_DEPTH: usize = 8;
@@ -66,6 +68,8 @@ pub(crate) enum Found {
         console: Console,
         files: Vec<PathBuf>,
     },
+    /// A game kept as a folder: the file that starts it.
+    Unpacked(PathBuf),
     SwitchKeys(PathBuf),
     TitleKeys(PathBuf),
     Firmware(PathBuf),
@@ -83,10 +87,22 @@ pub(crate) struct Copy {
     pub(crate) bytes: u64,
 }
 
+/// One game that stays where it is, with a link in the games folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Link {
+    pub(crate) title: String,
+    pub(crate) console: Console,
+    /// The game's folder.
+    pub(crate) folder: PathBuf,
+    /// The folder of the games folder its link goes in.
+    pub(crate) shelf: PathBuf,
+}
+
 /// What a drop will do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
     pub(crate) copies: Vec<Copy>,
+    pub(crate) links: Vec<Link>,
     /// Games already in the library, by title.
     pub(crate) duplicates: Vec<String>,
     /// Files not added, by name, and why.
@@ -169,6 +185,9 @@ pub(crate) fn gather(dropped: &[PathBuf]) -> Vec<PathBuf> {
     for path in dropped {
         if path.is_dir() {
             walk(path, 0, &mut files);
+        } else if unpacked::is_unpacked(path) {
+            // The `main` of a game's folder: the newest of that game.
+            files.extend(unpacked::find(unpacked::folder(path)));
         } else {
             files.push(path.clone());
         }
@@ -181,6 +200,11 @@ pub(crate) fn gather(dropped: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    // One game: what is in its folder is nobody else's business.
+    if let Some(main) = unpacked::find(dir) {
+        files.push(main);
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -276,6 +300,9 @@ fn classify_one(file: &Path, sheets: &[(PathBuf, Vec<PathBuf>)]) -> Found {
     }
     if !file.is_file() {
         return Found::Skipped(file.to_path_buf(), Reason::Unreadable);
+    }
+    if unpacked::is_unpacked(file) {
+        return Found::Unpacked(file.to_path_buf());
     }
     let ext = extension(file);
     if archive::is_archive(file) {
@@ -377,6 +404,24 @@ pub(crate) fn plan(
             }
             Found::Bios(console, path) => plan.bios.push((console, path)),
             Found::Skipped(path, reason) => plan.skipped.push((file_name(&path), reason)),
+            Found::Unpacked(main) => {
+                let title = unpacked::title(&main);
+                let folder = unpacked::folder(&main).to_path_buf();
+                let console = match unpacked::read(&main) {
+                    Some(program) if program.switch2 => Console::Switch2,
+                    _ => Console::Switch,
+                };
+                if folder.starts_with(root) || plan.links.iter().any(|link| link.folder == folder) {
+                    plan.duplicates.push(title);
+                    continue;
+                }
+                plan.links.push(Link {
+                    title,
+                    console,
+                    folder,
+                    shelf: root.join(console.folder()),
+                });
+            }
             Found::Game { console, files } => {
                 let Some(main) = files.last().cloned() else {
                     continue;
@@ -564,6 +609,38 @@ pub(crate) fn copy_games(
     }
 }
 
+/// Puts links to the games kept as folders in the games folder (blocking).
+fn link_games(links: &[Link], report: &mut Report) {
+    for game in links {
+        // Characters a file name cannot have.
+        let name: String = game
+            .title
+            .chars()
+            .map(|c| if "<>:\"/\\|?*".contains(c) { ' ' } else { c })
+            .collect();
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let place = (1..=999)
+            .map(|n| game.shelf.join(numbered(&name, n)))
+            .find(|place| fs::symlink_metadata(place).is_err() || link::leads_to(place, &game.folder));
+        let Some(place) = place else { continue };
+        if fs::symlink_metadata(&place).is_ok() {
+            report.duplicates.push(game.title.clone());
+            continue;
+        }
+        let made = fs::create_dir_all(&game.shelf).and_then(|()| link::make(&place, &game.folder));
+        match made {
+            Ok(()) => {
+                tracing::info!(game = %game.title, "game folder linked into the library");
+                report.added.push((game.title.clone(), game.console));
+            }
+            Err(error) => {
+                tracing::warn!(%error, game = %game.title, "cannot link the game's folder");
+                report.failed.push((game.title.clone(), error.to_string()));
+            }
+        }
+    }
+}
+
 /// Hands the console files of a drop to their set-up (blocking).
 pub(crate) fn set_up_files(data: &Path, plan: &Plan, report: &mut Report) {
     for (console, path) in &plan.bios {
@@ -613,6 +690,7 @@ pub(crate) fn run(
     if let Some(data) = data {
         set_up_files(data, &plan, &mut report);
     }
+    link_games(&plan.links, &mut report);
     copy_games(&plan.copies, cancel, progress, &mut report);
     report
 }
@@ -626,6 +704,50 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).ok();
         dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_game_kept_as_a_folder_is_linked_and_stays_where_it_is() -> io::Result<()> {
+        use crate::play::library::scan;
+
+        let dir = temp("unpacked");
+        let (root, dump) = (dir.join("games"), dir.join("dumps").join("Some game 1.8.0"));
+        fs::create_dir_all(&root)?;
+        let game = dump.join("Some game update");
+        let version = game.join("updates").join("917504");
+        unpacked::tests::program(&version, true, false)?;
+        let add = |path: &Path| {
+            run(
+                &[path.to_path_buf()],
+                &root,
+                None,
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+        };
+        // From the folder above, as people drop it.
+        let report = add(&dump);
+        assert_eq!(report.added, [("Some game".to_owned(), Console::Switch2)]);
+        assert!(report.clean(), "{report:?}");
+        // Again, from another place in it: it is there already.
+        for path in [version.join("exefs"), version.join("exefs").join("main")] {
+            let report = add(&path);
+            assert!(report.added.is_empty(), "{report:?}");
+        }
+        let games = scan(
+            &root,
+            None,
+            &std::collections::BTreeMap::new(),
+            &std::collections::BTreeSet::new(),
+        );
+        let found: Vec<_> = games.iter().map(|g| (g.title.as_str(), g.console)).collect();
+        assert_eq!(found, [("Some game", Console::Switch2)]);
+        assert!(games[0].path.is_file() && !games[0].needs_switch_files());
+        // Taking the link away leaves the game.
+        fs::remove_dir(root.join("Switch 2").join("Some game"))?;
+        assert!(version.join("exefs").join("main").is_file());
+        fs::remove_dir_all(dir)
     }
 
     #[test]

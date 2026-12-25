@@ -34,7 +34,7 @@ sha2.workspace = true
 # Games kept in .7z archives (extracted once before playing).
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["util"] }
 # Cover art: decoded once, scaled and turned into a blurred backdrop.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # Switch: reads the (AES-XTS encrypted) headers of game and firmware files
 # with the user's own keys, to check those keys can open them.
 aes = "0.8"

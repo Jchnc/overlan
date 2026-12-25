@@ -8,6 +8,7 @@
 
 mod action;
 mod app;
+mod debug;
 mod format;
 mod i18n;
 mod ipc;

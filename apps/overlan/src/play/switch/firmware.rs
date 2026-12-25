@@ -8,6 +8,7 @@
 //! header is read with the user's keys: the newest generation they need
 //! must be one the keys have, or the emulator could not start.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -66,6 +67,27 @@ pub(crate) fn installed(root: &Path) -> Option<Firmware> {
     }
     let text = fs::read_to_string(root.join(INFO)).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// The installed firmware's files, for an emulator that keeps them its own
+/// way.
+pub(crate) struct Files {
+    /// The name (`<id>.nca`) and the file of each.
+    pub(crate) files: Vec<(OsString, PathBuf)>,
+    /// Which firmware they are: it changes when another is installed.
+    pub(crate) stamp: Vec<u8>,
+}
+
+/// The files of the firmware in place, if any.
+pub(crate) fn files(root: &Path) -> Option<Files> {
+    let stamp = fs::read(root.join(INFO)).ok()?;
+    let files: Vec<_> = fs::read_dir(contents(root).join("registered"))
+        .ok()?
+        .flatten()
+        .map(|entry| (entry.file_name(), entry.path().join("00")))
+        .filter(|(_, file)| file.is_file())
+        .collect();
+    (!files.is_empty()).then_some(Files { files, stamp })
 }
 
 /// The NCA files of a firmware zip: (entry index, NCA name).

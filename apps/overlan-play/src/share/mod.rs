@@ -26,7 +26,7 @@ mod profile;
 pub(crate) mod quality;
 mod relay;
 mod repair;
-mod scale;
+pub(crate) mod scale;
 mod slow;
 mod stats;
 pub(crate) mod stream;

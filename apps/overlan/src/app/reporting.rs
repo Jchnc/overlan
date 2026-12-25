@@ -319,6 +319,36 @@ impl App {
         )
     }
 
+    /// Writes the debug file to the desktop (or the home folder).
+    pub(super) fn save_debug(&self, report: String) -> Task<Message> {
+        let to = directories::UserDirs::new().map(|dirs| {
+            dirs.desktop_dir()
+                .filter(|desktop| desktop.is_dir())
+                .unwrap_or(dirs.home_dir())
+                .to_path_buf()
+        });
+        let (Some(data), Some(to)) = (self.play_data.clone(), to) else {
+            return Task::done(Message::DebugSaved(None));
+        };
+        Task::perform(
+            playing::blocking(move || {
+                crate::debug::save(&data, &report, &to, overlan_diag::now_unix())
+                    .inspect_err(|error| tracing::warn!(%error, "cannot write the debug file"))
+                    .ok()
+            }),
+            |path| Message::DebugSaved(path.flatten()),
+        )
+    }
+
+    /// Shows the debug file, ready to be sent to somebody.
+    pub(super) fn debug_saved(&mut self, path: Option<&std::path::Path>) -> Task<Message> {
+        let Some(path) = path else {
+            return self.show_toast(toast::Kind::Err, Key::FailInternal);
+        };
+        playing::reveal(path);
+        self.show_toast(toast::Kind::Ok, Key::DebugSaved)
+    }
+
     /// Writes a report (and its dump) into the folder picked.
     pub(super) fn write_report(
         &mut self,

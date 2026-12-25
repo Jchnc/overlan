@@ -26,6 +26,9 @@ const MAX_SAMPLES: usize = 5760;
 pub(crate) const REDUNDANT: usize = 1;
 /// Bits a second: transparent for console sound, small beside the picture.
 const BITRATE: i32 = 112_000;
+/// The same over a connection that carries very little: still good, and each
+/// datagram has it twice.
+const TIGHT_BITRATE: i32 = 64_000;
 /// Longest Opus frame this stream makes, in bytes (a safe bound).
 const MAX_FRAME_BYTES: usize = 1275;
 /// Frames the viewer conceals at most (60 ms); a longer silence is a stall
@@ -44,6 +47,8 @@ pub(crate) struct Datagram {
 /// The host's side: turns the core's sound into datagrams.
 pub(crate) struct Sender {
     encoder: Encoder,
+    /// At [`TIGHT_BITRATE`].
+    tight: bool,
     /// Samples per channel in a frame.
     frame: usize,
     resampler: Option<(u32, Resampler)>,
@@ -79,6 +84,7 @@ impl Sender {
         encoder.set_packet_loss_perc(5)?;
         Ok(Self {
             encoder,
+            tight: false,
             frame,
             resampler: None,
             pcm: Vec::new(),
@@ -86,6 +92,17 @@ impl Sender {
             recent: VecDeque::new(),
             resampled: Vec::new(),
         })
+    }
+
+    /// Whether the connection has little room for the sound.
+    pub(crate) fn set_tight(&mut self, tight: bool) {
+        if self.tight != tight {
+            self.tight = tight;
+            let rate = if tight { TIGHT_BITRATE } else { BITRATE };
+            if let Err(error) = self.encoder.set_bitrate(Bitrate::Bits(rate)) {
+                tracing::debug!(%error, "the sound keeps its bitrate");
+            }
+        }
     }
 
     /// Takes `samples` (interleaved stereo at `rate` Hz) and returns the

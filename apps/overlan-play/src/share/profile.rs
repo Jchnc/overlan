@@ -157,8 +157,8 @@ pub(crate) struct Candidate {
     pub(crate) stream: Which,
     /// The viewer can follow the lighter stream.
     pub(crate) can_split: bool,
-    /// The viewer chose its stream itself (see `super::preference`): the host
-    /// neither moves it down nor brings it back by itself.
+    /// The viewer stays where it is, whatever its connection does: it chose
+    /// the lighter stream, or has another reason to be there.
     pub(crate) pinned: bool,
     pub(crate) struggling: bool,
     pub(crate) calm_for: Duration,

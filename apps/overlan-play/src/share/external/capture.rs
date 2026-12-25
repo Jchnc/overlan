@@ -3,8 +3,9 @@
 //!
 //! The window's compositor delivers a picture each time the window shows a
 //! new one (at the game's own rate). Each picture is cut down to the game's
-//! area on the GPU, halved there while it is larger than the shared picture
-//! may be, and only then copied to memory for the encoder.
+//! area on the GPU, halved there while half of it is still as large as the
+//! shared picture may be, and only then copied to memory for the encoder
+//! ([`super::super::scale`] does the rest: a 1440p game goes out in 1080p).
 
 #![allow(unsafe_code)] // Windows APIs
 
@@ -40,14 +41,14 @@ use windows::core::{IInspectable, Interface};
 use super::window::Target;
 use crate::libretro::host::Frame;
 
-/// The largest picture shared: bigger game areas are halved on the GPU
-/// until they fit (the encoder's cost grows with the pixels). With a
-/// hardware encoder at work a 1080p game stays at its native size.
+/// The largest picture shared: bigger ones are made to fit (the encoder's
+/// cost grows with the pixels). With a hardware encoder at work a 1080p game
+/// stays at its native size.
 const MAX_SIZE: (u32, u32) = (1280, 720);
 const MAX_SIZE_HARDWARE: (u32, u32) = (1920, 1080);
 
 /// The size cap for the next picture, see [`crate::share::encoder::large_pictures`].
-fn max_size() -> (u32, u32) {
+pub(super) fn max_size() -> (u32, u32) {
     if crate::share::encoder::large_pictures() {
         MAX_SIZE_HARDWARE
     } else {
@@ -282,13 +283,13 @@ fn d3d_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     ))
 }
 
-/// How many times `size` is halved to fit `max`.
+/// How many times `size` can be halved and still fill `max` one way.
 fn halvings(size: (u32, u32), max: (u32, u32)) -> u32 {
     let mut steps = 0;
-    let (mut width, mut height) = size;
-    while (width > max.0 || height > max.1) && steps < 4 {
-        width = width.div_ceil(2);
-        height = height.div_ceil(2);
+    let (mut width, mut height) = (size.0 / 2, size.1 / 2);
+    while (width >= max.0 || height >= max.1) && steps < 4 {
+        width /= 2;
+        height /= 2;
         steps += 1;
     }
     steps
@@ -444,15 +445,19 @@ impl Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::share::scale;
 
     #[test]
-    fn big_pictures_are_halved_until_they_fit() {
+    fn big_pictures_are_halved_no_further_than_they_may_be() {
         let cpu = MAX_SIZE;
         assert_eq!(halvings((1280, 720), cpu), 0);
-        assert_eq!(halvings((1920, 1080), cpu), 1);
-        assert_eq!(level_size((1920, 1080), 1), (960, 540));
-        assert_eq!(halvings((3840, 2160), cpu), 2);
-        assert_eq!(halvings((1281, 400), cpu), 1);
+        // (Not 960x540: scaled to 1280x720 afterwards.)
+        assert_eq!(halvings((1920, 1080), cpu), 0);
+        assert_eq!(halvings((2560, 1440), cpu), 1);
+        assert_eq!(level_size((2560, 1440), 1), (1280, 720));
+        assert_eq!(halvings((3840, 2160), cpu), 1);
+        assert_eq!(halvings((5120, 2880), cpu), 2);
+        assert_eq!(halvings((1281, 400), cpu), 0);
     }
 
     #[test]
@@ -461,12 +466,12 @@ mod tests {
         assert_eq!(halvings((1920, 1080), hardware), 0);
         assert_eq!(level_size((1920, 1080), 0), (1920, 1080));
         assert_eq!(halvings((1280, 720), hardware), 0);
-        assert_eq!(halvings((2560, 1440), hardware), 1);
-        assert_eq!(level_size((2560, 1440), 1), (1280, 720));
+        // A game on a 1440p screen: 1080p, not half of it.
+        assert_eq!(halvings((2560, 1440), hardware), 0);
+        assert_eq!(scale::fitted(2560, 1440, hardware), (1920, 1080));
         assert_eq!(halvings((3840, 2160), hardware), 1);
         assert_eq!(level_size((3840, 2160), 1), (1920, 1080));
-        assert_eq!(halvings((1921, 1080), hardware), 1);
         assert_eq!(halvings((1281, 400), hardware), 0);
-        assert_eq!(halvings((1921, 400), hardware), 1);
+        assert_eq!(halvings((1921, 400), hardware), 0);
     }
 }

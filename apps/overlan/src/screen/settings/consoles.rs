@@ -66,7 +66,7 @@ fn state_text(page: &Page<'_, '_>, console: Console) -> String {
         Stage::Installing => lang.t(Key::StatusInstalling).to_owned(),
         Stage::NeedsBios => lang.t(Key::BiosMissingShort).to_owned(),
         Stage::NeedsFiles(_) => lang.t(Key::SwitchMissingShort).to_owned(),
-        Stage::Ready if console == Console::Switch => match page.play.switch.version() {
+        Stage::Ready if console.is_switch() => match page.play.switch.version() {
             Some(version) => lang.tf(Key::SwitchReady, &[("version", version)]),
             None => lang.t(Key::SwitchReadyPlain).to_owned(),
         },
@@ -123,7 +123,7 @@ fn control<'a>(page: &Page<'a, '_>, console: Console) -> (Element<'a, Msg>, f32)
     .spacing(SPACE_SM)
     .align_y(Alignment::Center);
     let mut width = 180.0;
-    if console == Console::Switch {
+    if console.is_switch() {
         parts = parts.push(set_up(page, Key::SwitchSetUpShort));
         width = 340.0;
     } else if stage == Stage::NeedsBios {
@@ -192,7 +192,7 @@ pub(super) fn detail<'a>(page: &Page<'a, '_>, console: Console) -> Detail<'a> {
     };
     let shown = state_text(page, console);
     let short = match stage {
-        Stage::Ready if console == Console::Switch => lang.t(Key::SwitchReadyPlain).to_owned(),
+        Stage::Ready if console.is_switch() => lang.t(Key::SwitchReadyPlain).to_owned(),
         Stage::Ready if console.bios_dir().is_some() => lang.t(Key::BiosReadyPlain).to_owned(),
         _ => shown.clone(),
     };
@@ -218,7 +218,10 @@ pub(super) fn detail<'a>(page: &Page<'a, '_>, console: Console) -> Detail<'a> {
     body.push(section(m, lang.t(Key::PropOnline), card(how)));
     body.extend(games(page, console));
     body.push(rich_card(m, lang.t(Key::PlayInstallNote)));
-    if console == Console::Switch {
+    if console == Console::Switch2 {
+        body.push(rich_card(m, lang.t(Key::Switch2Experimental)));
+    }
+    if console.is_switch() {
         body.push(section(
             m,
             lang.t(Key::ExtrasTitle),
@@ -226,7 +229,7 @@ pub(super) fn detail<'a>(page: &Page<'a, '_>, console: Console) -> Detail<'a> {
         ));
     }
     if page.ctx.frame.large() {
-        if console == Console::Switch {
+        if console.is_switch() {
             body.push(network::your_connection(page.ctx, page.snapshot));
         } else {
             body.push(section(

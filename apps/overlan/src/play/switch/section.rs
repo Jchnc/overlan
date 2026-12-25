@@ -1,6 +1,7 @@
 //! Reading inside an NCA's sections: their key and their AES-128-CTR
 //! encryption, the romfs (a game's "control" files: icon, name, version)
-//! and the PFS0 of a "meta" NCA (what a game, update or DLC file is).
+//! and the PFS0 of a "meta" NCA (what a game, update or DLC file is) or of
+//! a program (which console it is for).
 //!
 //! A section's key comes from the NCA's key area (decrypted with
 //! `key_area_key_<kind>_<generation>`) or, for a game bought online, from
@@ -20,16 +21,19 @@ use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use super::keys::Keys;
 use super::nca::{self, Entry};
 
-/// Section encryption: AES-CTR.
-const CTR: u8 = 3;
-/// Section hash type: a flat hash table (a PFS0).
-const SHA256: u8 = 2;
-/// Section hash type: hierarchical integrity (a romfs).
-const INTEGRITY: u8 = 3;
+/// Section encryption: AES-CTR, of the whole section or of all but its
+/// hashes (which are not read here).
+const CTR: [u8; 2] = [3, 5];
+/// Section hash types of a PFS0: a flat hash table, of SHA-256 or, in newer
+/// files, SHA3-256.
+const FLAT: [u8; 2] = [2, 5];
+/// Section hash types of a romfs: hierarchical integrity, the same two.
+const INTEGRITY: [u8; 2] = [3, 6];
 /// File tables bigger than this are not those of the files read here.
 const MAX_TABLE: u64 = 1024 * 1024;
-/// A PFS0 of a meta NCA holds one file; more than this is not one.
-const MAX_META_FILES: u32 = 64;
+/// A PFS0 of a meta NCA holds one file and a program's about a dozen; more
+/// than this is neither.
+const MAX_PFS0_FILES: u32 = 64;
 
 /// The AES-CTR key of the sections of the NCA whose decrypted header is
 /// `header`, in the game file `file` (whose files are `entries`).
@@ -93,7 +97,7 @@ impl<'a> Section<'a> {
     /// `header`, when it is AES-CTR encrypted.
     pub(super) fn first(file: &'a File, entry: &Entry, header: &'a [u8], key: &'a [u8; 16]) -> Option<Self> {
         let section = header.get(0x400..0x600)?;
-        if section[0x04] != CTR {
+        if !CTR.contains(&section[0x04]) {
             return None;
         }
         let start = u64::from(u32::from_le_bytes(header.get(0x240..0x244)?.try_into().ok()?)) * 0x200;
@@ -120,7 +124,7 @@ impl<'a> Section<'a> {
         range: Option<(u64, u64)>,
         max: u64,
     ) -> Option<Vec<u8>> {
-        if self.header[0x03] != INTEGRITY {
+        if !INTEGRITY.contains(&self.header[0x03]) {
             return None;
         }
         // The last level of the integrity tree is the romfs itself.
@@ -149,7 +153,7 @@ impl<'a> Section<'a> {
     /// The first file of the section's PFS0 whose name ends with `suffix`,
     /// up to `max` bytes of it.
     pub(super) fn pfs0_file(&self, suffix: &str, max: u64) -> Option<Vec<u8>> {
-        if self.header[0x03] != SHA256 {
+        if !FLAT.contains(&self.header[0x03]) {
             return None;
         }
         // The flat hash table is the first layer, the PFS0 the second.
@@ -160,7 +164,7 @@ impl<'a> Section<'a> {
         }
         let count = u32::from_le_bytes(head.get(4..8)?.try_into().ok()?);
         let names_len = u32::from_le_bytes(head.get(8..12)?.try_into().ok()?);
-        if count > MAX_META_FILES || u64::from(names_len) > MAX_TABLE {
+        if count > MAX_PFS0_FILES || u64::from(names_len) > MAX_TABLE {
             return None;
         }
         let table_len = u64::from(count) * 0x18;

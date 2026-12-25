@@ -1,11 +1,13 @@
-//! The session summary of a Switch game played in Ryubing.
+//! The session summary of a Switch game played in Ryubing, or of a game
+//! played in Lichii.
 //!
 //! Overlan Play writes the summary of the games it runs. A Switch game
 //! played with the member's own copy runs in Ryubing alone, so the app keeps
 //! its summary instead: how long it ran, how the connection to each friend
 //! went meanwhile (sampled from the service once a second), and what
-//! Ryubing's log says about the speed of the game. Without it, the report of
-//! a problem after such a game carried an older game's summary.
+//! Ryubing's log says about the speed of the game (Lichii's says nothing of
+//! it, only which card it drew with and what went wrong). Without it, the
+//! report of a problem after such a game carried an older game's summary.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -16,10 +18,11 @@ use std::time::{Duration, Instant, SystemTime};
 use overlan_diag::{Kind, Machine, PeerStats, Report, Session, scrub};
 use overlan_ipc::{Member, PathKind};
 
+use crate::play::catalog::Console;
+use crate::play::library::Game;
+
 /// The session's mode name in reports.
 pub(crate) const MODE: &str = "switch";
-/// The console's name in reports.
-const CONSOLE: &str = "switch";
 /// The most round trips kept per friend: four hours, one a second.
 const MAX_SAMPLES: usize = 4 * 3600;
 /// The most friends a summary lists, those seen longest first.
@@ -38,14 +41,29 @@ const GPU: &str = "PrintGpuInformation:";
 /// Ryubing's lines saying the game waited for the graphics card.
 const STALLS: [&str; 2] = ["GPU processing thread is too slow", "took more than 1000ms"];
 
-/// A Switch game running in Ryubing, as the report will tell it.
+/// What starts Lichii's line naming the graphics card, and what marks its
+/// lines about something wrong.
+const LICHII_GPU: &str = "Report: Device: ";
+const LICHII_TROUBLE: [&str; 2] = ["<Error>", "<Critical>"];
+
+/// Where an emulator logs.
+#[derive(Debug, Clone)]
+enum Log {
+    /// Ryubing's `Logs` folder, with a file per run.
+    Ryubing(PathBuf),
+    /// Lichii's file, started afresh every run.
+    Lichii(PathBuf),
+}
+
+/// A Switch game running in its emulator, as the report will tell it.
 #[derive(Debug, Clone)]
 pub(crate) struct Recorder {
     title: String,
     started: Instant,
     wall: SystemTime,
-    /// Ryubing's `Logs` folder.
-    logs: PathBuf,
+    /// The console's id.
+    console: &'static str,
+    log: Log,
     /// The emulator's build (`ryujinx-1.4.0-overlan4-win_x64`).
     core: Option<String>,
     peers: BTreeMap<u32, Seen>,
@@ -65,7 +83,7 @@ struct Seen {
 /// What Ryubing's log said.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct LogFacts {
-    /// The graphics card Ryubing drew with.
+    /// The graphics card the emulator drew with.
     pub(crate) renderer: Option<String>,
     /// Frames per second, one figure per ten seconds.
     fps: Vec<f32>,
@@ -81,16 +99,27 @@ impl Recorder {
     /// A game of `program`'s (Ryubing's executable) starting now.
     pub(crate) fn new(title: String, program: &Path) -> Self {
         let folder = program.parent().unwrap_or(program);
-        let core = folder
-            .ancestors()
-            .filter_map(|dir| dir.file_name()?.to_str())
-            .find(|name| name.starts_with("ryujinx-"))
-            .map(str::to_owned);
+        let log = Log::Ryubing(folder.join("Logs"));
+        Self::with(title, Console::Switch, log, build(program, "ryujinx-"))
+    }
+
+    /// `game` starting now in Lichii (`program`), which logs to `log`.
+    pub(crate) fn lichii(game: &Game, program: &Path, log: PathBuf) -> Self {
+        Self::with(
+            game.title.clone(),
+            game.console,
+            Log::Lichii(log),
+            build(program, "lichii-"),
+        )
+    }
+
+    fn with(title: String, console: Console, log: Log, core: Option<String>) -> Self {
         Self {
             title,
+            console: console.id(),
             started: Instant::now(),
             wall: SystemTime::now(),
-            logs: folder.join("Logs"),
+            log,
             core,
             peers: BTreeMap::new(),
         }
@@ -114,11 +143,18 @@ impl Recorder {
         }
     }
 
-    /// Reads Ryubing's log of this game (blocking: call it off the UI).
+    /// Reads the emulator's log of this game (blocking: call it off the UI).
     pub(crate) fn read_log(&self) -> LogFacts {
-        newest_log(&self.logs, self.wall.checked_sub(LOG_SLACK).unwrap_or(self.wall))
-            .and_then(|path| read_log(&path, MAX_LOG_READ))
-            .unwrap_or_default()
+        let since = self.wall.checked_sub(LOG_SLACK).unwrap_or(self.wall);
+        match &self.log {
+            Log::Ryubing(folder) => newest_log(folder, since).and_then(|path| read_log(&path, MAX_LOG_READ)),
+            Log::Lichii(path) => std::fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| modified >= since)
+                .then(|| read_lichii_log(path, MAX_LOG_READ))
+                .flatten(),
+        }
+        .unwrap_or_default()
     }
 
     /// The summary so far. `machine` is what is known about the computer
@@ -127,7 +163,7 @@ impl Recorder {
     pub(crate) fn report(&self, facts: LogFacts, mut machine: Machine) -> Report {
         let mut report = Report::new(Kind::Session);
         report.game.clone_from(&self.title);
-        report.console = Some(CONSOLE.to_owned());
+        report.console = Some(self.console.to_owned());
         env!("CARGO_PKG_VERSION").clone_into(&mut report.versions.play);
         report.versions.app = Some(env!("CARGO_PKG_VERSION").to_owned());
         report.versions.core.clone_from(&self.core);
@@ -186,6 +222,46 @@ fn fps_figures(fps: &[f32], low: Option<f32>) -> (f32, f32) {
         return (0.0, 0.0);
     };
     (sorted[sorted.len() / 2], low.unwrap_or(lowest))
+}
+
+/// The build in the path of an emulator's program: the folder whose name
+/// starts with `start`.
+fn build(program: &Path, start: &str) -> Option<String> {
+    program
+        .ancestors()
+        .filter_map(|dir| dir.file_name()?.to_str())
+        .find(|name| name.starts_with(start))
+        .map(str::to_owned)
+}
+
+/// Reads Lichii's log: the card, named in the first seconds, and the last of
+/// what went wrong. Only its first `max` bytes: a game that keeps failing
+/// repeats itself.
+fn read_lichii_log(path: &Path, max: u64) -> Option<LogFacts> {
+    let mut facts = LogFacts::default();
+    let mut kept: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let mut kept_bytes = 0;
+    let mut reader = BufReader::new(File::open(path).ok()?.take(max));
+    let mut raw = Vec::new();
+    while reader.read_until(b'\n', &mut raw).ok()? > 0 {
+        let line = String::from_utf8_lossy(&raw).trim_end().to_owned();
+        raw.clear();
+        if facts.renderer.is_none()
+            && let Some((_, gpu)) = line.split_once(LICHII_GPU)
+        {
+            facts.renderer = Some(gpu.trim().to_owned());
+        }
+        if LICHII_TROUBLE.iter().any(|mark| line.contains(mark)) {
+            kept_bytes += line.len() + 1;
+            kept.push_back(line);
+            while kept_bytes > TAIL_BYTES {
+                let Some(old) = kept.pop_front() else { break };
+                kept_bytes -= old.len() + 1;
+            }
+        }
+    }
+    facts.tail = kept.into_iter().collect::<Vec<_>>().join("\n");
+    Some(facts)
 }
 
 /// The newest `.log` in `folder` written since `since`.
@@ -451,6 +527,45 @@ mod tests {
         eprintln!("{facts:#?}");
         assert!(facts.renderer.is_some(), "the card is named");
         assert!(!facts.fps.is_empty(), "figures were read");
+    }
+
+    #[test]
+    fn lichiis_log_tells_the_card_and_what_went_wrong() {
+        let dir = temp("lichii");
+        let log = dir.join("eden_log.txt");
+        std::fs::write(
+            &log,
+            "[   0.1] Frontend <Info> main_window.cpp:1:BootGame: Lichii starting...\n\
+             [   2.3] Render.Vulkan <Info> renderer_vulkan.cpp:488:Report: Device: NVIDIA GeForce RTX 4070\n\
+             [   2.7] Debug <Critical> service.cpp:184:operator(): assert Unknown function\n\
+             [   3.0] Render.Vulkan <Warning> vk_present_manager.cpp:707: The surface changed size\n",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let program = dir.join("lichii-build-731-win_x64").join("lichii.exe");
+        let game = Game {
+            path: "Kart.nup".into(),
+            title: "Kart".into(),
+            console: Console::Switch,
+            size: 1,
+            together: Console::Switch.together(),
+            archive: None,
+            players: crate::play::players::Players::default(),
+            extras: None,
+            lichii: false,
+        };
+        let recorder = Recorder::lichii(&game, &program, log);
+        let report = recorder.report(recorder.read_log(), Machine::default());
+        assert_eq!(report.versions.core.as_deref(), Some("lichii-build-731-win_x64"));
+        assert_eq!(
+            report.machine.renderer.as_deref(),
+            Some("NVIDIA GeForce RTX 4070")
+        );
+        let tail = report.log_tail.unwrap_or_default();
+        assert!(
+            tail.contains("Unknown function") && !tail.contains("surface"),
+            "{tail}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

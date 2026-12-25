@@ -222,12 +222,17 @@ pub(super) mod tests {
         plain[0x205] = kind;
         plain[0x210..0x218].copy_from_slice(&title_id.to_le_bytes());
         plain[0x220] = generation + 1;
+        seal(&mut plain);
+        plain
+    }
+
+    /// Encrypts the whole sectors of `plain`, an NCA header, in place.
+    pub(in crate::play::switch) fn seal(plain: &mut [u8]) {
         let cipher = Xts128::<Aes128>::new(
             Aes128::new_from_slice(&KEY[..16]).unwrap_or_else(|_| unreachable!()),
             Aes128::new_from_slice(&KEY[16..]).unwrap_or_else(|_| unreachable!()),
         );
-        cipher.encrypt_area(&mut plain, SECTOR, 0, |sector: u128| sector.to_be_bytes());
-        plain
+        cipher.encrypt_area(plain, SECTOR, 0, |sector: u128| sector.to_be_bytes());
     }
 
     /// A header followed by the rest of a whole NCA header.

@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use overlan_lobby::{CAP_REJOIN, Joiner, Mode, NO_GAME, Room, Table};
 
+use super::preference::Preference;
 use super::quality::Quality;
-use super::wire::Packet;
+use super::wire::{self, Packet};
 use super::{ShareHost, ShareViewer};
 use crate::libretro::host::{self, Frame};
 use crate::pad::Pad;
@@ -330,8 +331,8 @@ fn a_screen_played_elsewhere_takes_its_buttons_from_its_one_viewer() -> Result<(
 }
 
 /// The automatic scale after one viewer reported (loss, queue) `bad` for a
-/// while and another nothing, when neither can follow a lighter stream.
-fn scale_with_one_full_link(bad: (u16, u16)) -> Result<f64> {
+/// while and another nothing. Both can do `caps`, and the first chose `pref`.
+fn scale_with_one_full_link(bad: (u16, u16), caps: u8, pref: Preference) -> Result<f64> {
     let room = room(2)?;
     let room_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, room.port()));
     let host_port = free_port()?;
@@ -350,15 +351,17 @@ fn scale_with_one_full_link(bad: (u16, u16)) -> Result<f64> {
         std::thread::sleep(Duration::from_millis(1));
     }
     let frame = Frame {
-        width: 1920,
-        height: 1080,
-        pixels: vec![0; 1920 * 1080],
+        // Quick to encode twice: a slow PC has no lighter stream.
+        width: 320,
+        height: 240,
+        pixels: vec![0; 320 * 240],
     };
     host.send_media(Some((&frame, 0.0)), 48000.0, &[])?;
-    let caps = 0;
     for (socket, _) in &guests {
         socket.send(&Packet::Hello { caps }.encode())?;
     }
+    let pref = pref.byte();
+    guests[0].0.send(&Packet::Prefer { pref, seq: 1 }.encode())?;
     for _ in 0..6 {
         for ((socket, _), (loss_permille, queued_ms)) in guests.iter().zip([bad, (0, 0)]) {
             let report = Packet::Report {
@@ -368,6 +371,7 @@ fn scale_with_one_full_link(bad: (u16, u16)) -> Result<f64> {
             socket.send(&report.encode())?;
         }
         host.poll();
+        host.send_media(Some((&frame, 0.0)), 48000.0, &[])?;
         std::thread::sleep(Duration::from_millis(450));
     }
     Ok(host.insight().hosting.map_or(0.0, |hosting| hosting.scale))
@@ -376,11 +380,22 @@ fn scale_with_one_full_link(bad: (u16, u16)) -> Result<f64> {
 #[test]
 fn the_stream_follows_a_full_link_that_has_no_lighter_one_to_go_to() -> Result<()> {
     // The first report always counts; the ones after it must too.
-    let dropping = scale_with_one_full_link((150, 60))?;
+    let dropping = scale_with_one_full_link((150, 60), 0, Preference::Auto)?;
     assert!(dropping < 0.6, "loss and a queue: {dropping}");
     // Only a queue: the other viewer's clean reports must not hide it.
-    let queuing = scale_with_one_full_link((0, 60))?;
+    let queuing = scale_with_one_full_link((0, 60), 0, Preference::Auto)?;
     assert!(queuing < 1.0, "a queue alone: {queuing}");
+    Ok(())
+}
+
+/// Seen in a real session: a friend with poor Wi-Fi chose Maximum, and
+/// everybody got 540p for minutes.
+#[test]
+fn a_viewer_that_chose_the_best_picture_does_not_take_it_from_the_others() -> Result<()> {
+    for pref in [Preference::Auto, Preference::Max] {
+        let scale = scale_with_one_full_link((60, 60), wire::CAP_PROFILES, pref)?;
+        assert!(scale >= 1.0, "{pref:?}: {scale}");
+    }
     Ok(())
 }
 
@@ -435,5 +450,113 @@ fn only_a_viewer_who_says_goodbye_gives_up_the_seat() -> Result<()> {
         drop(seat);
         std::mem::forget(guest);
     })?);
+    Ok(())
+}
+
+/// A game's picture that is as hard to encode as a race seen from the driver's
+/// seat: detail that moves, and some of it new each time.
+fn busy_picture(at: u32) -> Frame {
+    let (width, height) = (1280u32, 720u32);
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let cell = |x: u32, y: u32, size: u32, salt: u32| {
+                let mut n =
+                    (x / size).wrapping_mul(0x9E37_79B1) ^ (y / size).wrapping_mul(0x85EB_CA77) ^ salt;
+                n ^= n >> 15;
+                n = n.wrapping_mul(0x2C1B_3C6D);
+                (n ^ (n >> 12)) & 0xff
+            };
+            let far = cell(x + at * 3, y, 40, 1);
+            let near = cell(x + at * 9, y + at * 2, 6, 2) / 4;
+            let new = cell(x, y, 16, at) / 16;
+            let grey = (far / 2 + near + new).min(255);
+            pixels.push((grey << 16) | ((grey * 3 / 4) << 8) | ((255 - grey) / 2));
+        }
+    }
+    Frame {
+        width,
+        height,
+        pixels,
+    }
+}
+
+/// Shares a busy game for `OVERLAN_TEST_SECS` over the connection
+/// `OVERLAN_PLAY_TEST_NET` describes, at the quality `OVERLAN_TEST_QUALITY`,
+/// and tells what the friend saw every five seconds. Only an optimized build
+/// is quick enough for it.
+#[test]
+#[ignore = "measures for as long as it is told to"]
+#[allow(clippy::print_stdout)] // a report for the person running it
+fn a_friend_watches_over_a_poor_connection() -> Result<()> {
+    let text = |name: &str| std::env::var(name).unwrap_or_default();
+    if !text("RUST_LOG").is_empty() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_ansi(false)
+            .try_init();
+    }
+    let secs: u64 = text("OVERLAN_TEST_SECS").parse().unwrap_or(30);
+    let quality = match text("OVERLAN_TEST_QUALITY").as_str() {
+        "high" => Quality::High,
+        "medium" => Quality::Medium,
+        "low" => Quality::Low,
+        _ => Quality::Auto,
+    };
+    let room = room(1)?;
+    let room_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, room.port()));
+    let (host_port, viewer_port) = (free_port()?, free_port()?);
+    let seat = sit(room_addr, viewer_port)?;
+    let mut host = ShareHost::start(room, host_port, quality, "P1")?;
+    let host_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, host_port));
+    let mut guest = ShareViewer::start(host_addr, viewer_port, seat, again(room_addr, viewer_port))?
+        .with_players("P1", "P2", 2);
+    let pictures: Vec<Frame> = (0..120).map(busy_picture).collect();
+    let tick = Duration::from_micros(16_667);
+    let begun = Instant::now();
+    let (mut shown, mut gap, mut last) = (0u32, Duration::ZERO, Instant::now());
+    let (mut all, mut size) = (0u32, (0, 0));
+    for n in 0u32.. {
+        let due = begun + tick * n;
+        loop {
+            host.poll();
+            guest.step(Pad::default());
+            guest.collect();
+            if host::with(|h| {
+                size = (h.frame.width, h.frame.height);
+                std::mem::take(&mut h.frame_ready)
+            }) {
+                shown += 1;
+                gap = gap.max(last.elapsed());
+                last = Instant::now();
+            }
+            if Instant::now() >= due {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let sound: Vec<i16> = (0..1600u32)
+            .map(|i| i16::try_from((i + n * 1600) * 977 % 9000).unwrap_or(0))
+            .collect();
+        // There and back, so that nothing jumps.
+        let at = n as usize % 238;
+        host.send_media(Some((&pictures[at.min(238 - at)], 1.78)), 48000.0, &sound)?;
+        if n % 300 == 299 {
+            println!(
+                "{:3} s: {:4.1} pictures/s, longest stop {:4} ms, {}x{}",
+                begun.elapsed().as_secs(),
+                f64::from(shown) / 5.0,
+                gap.as_millis(),
+                size.0,
+                size.1
+            );
+            all += shown;
+            (shown, gap) = (0, Duration::ZERO);
+        }
+        if begun.elapsed().as_secs() >= secs {
+            break;
+        }
+    }
+    println!("all: {all} pictures in {secs} s");
     Ok(())
 }

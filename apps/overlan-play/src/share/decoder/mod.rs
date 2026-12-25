@@ -43,6 +43,8 @@ pub(crate) mod interop;
 pub(crate) mod stream;
 #[cfg(windows)]
 mod surface;
+#[cfg(windows)]
+mod watch;
 
 #[cfg(all(windows, test))]
 pub(crate) use self::gpu::Greys;

@@ -23,6 +23,14 @@ pub(super) fn groups<'a>(page: &Page<'a, '_>) -> Vec<Element<'a, Msg>> {
         .button(Key::DiagnosticsCopy)
         .icon(Icon::Copy)
         .on_press(Msg::CopyReport);
+    let debug = row![
+        page.button(Key::DebugSave)
+            .icon(Icon::Download)
+            .on_press(Msg::SaveDebug),
+        toggle(page.prefs.debug, Msg::Debug),
+    ]
+    .spacing(SPACE_SM)
+    .align_y(Alignment::Center);
     vec![
         group(
             page,
@@ -35,6 +43,10 @@ pub(super) fn groups<'a>(page: &Page<'a, '_>) -> Vec<Element<'a, Msg>> {
                 Line::new(Item::Repair, lang.t(Key::RepairTitle))
                     .note(m, lang.t(Key::RepairText))
                     .control(repair(page)),
+                Line::new(Item::Debug, lang.t(Key::DebugToggle))
+                    .note(m, lang.t(Key::DebugText))
+                    .control(debug)
+                    .keep(),
             ],
         ),
         group(
@@ -89,6 +101,16 @@ pub(super) fn detail<'a>(page: &Page<'a, '_>, item: Item) -> Detail<'a> {
                 Key::SwitchedOff
             }),
             vec![rich_card(m, lang.t(Key::DiagToggleHelp))],
+        ),
+        Item::Debug => Detail::new(
+            Icon::Stethoscope,
+            lang.t(Key::DebugToggle),
+            lang.t(if page.prefs.debug {
+                Key::SwitchedOn
+            } else {
+                Key::SwitchedOff
+            }),
+            vec![rich_card(m, lang.t(Key::DebugHelp))],
         ),
         Item::Problem => Detail::new(
             Icon::Chat,

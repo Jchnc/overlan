@@ -1,13 +1,19 @@
 //! A network test hook: delays (and optionally jitters or drops) the
 //! game's outgoing UDP packets, so two copies of the player on one PC see
 //! an internet-like connection. Off unless `OVERLAN_PLAY_TEST_NET` is set,
-//! as `delay_ms[,jitter_ms[,loss_percent[,outage_from_s,outage_for_s]]]`
+//! as
+//! `delay_ms[,jitter_ms[,loss_percent[,outage_from_s,outage_for_s[,upload_kbps]]]]`
 //! (one way, this PC's sends).
 //!
 //! The outage cuts every packet this PC sends or receives from second
 //! `outage_from_s` for `outage_for_s` seconds, as a dropped Wi-Fi would
 //! (seconds count from the first time the hook is used; the seats' TCP
 //! connections are not touched).
+//!
+//! With `upload_kbps` the packets of the shared screen leave one after the
+//! other at that rate, as over a slow upload: they queue for up to
+//! [`QUEUE`], and what comes then is lost. The jitter then holds the link up
+//! now and then, as Wi-Fi does, instead of changing the order of the packets.
 //!
 //! It covers the rollback game's socket ([`Socket`]), the shared
 //! screen's ([`Udp`]) and what the PSP core sends on its own (see
@@ -45,7 +51,17 @@ pub(crate) struct Conditions {
     jitter: Duration,
     loss: f64,
     outage: Option<Outage>,
+    /// What the link carries, in thousands of bits a second.
+    upload: Option<f64>,
 }
+
+/// The longest a router makes a packet wait for a full link.
+const QUEUE: Duration = Duration::from_millis(200);
+/// How many of the packets of such a link stall it for the jitter.
+const STALLS: f64 = 0.003;
+/// What the network adds to a packet: the headers of the packet, and of the
+/// encrypted one Overlan carries it in.
+const HEADERS: usize = 90;
 
 /// A stretch of time with no network, counted from [`origin`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -97,6 +113,8 @@ pub(crate) struct Impairment<P> {
     /// The way to the sending thread.
     held: Sender<Held<P>>,
     seed: AtomicU64,
+    /// When the link has sent all it was given.
+    free: Mutex<Instant>,
 }
 
 impl<P: Send + 'static> Impairment<P> {
@@ -114,6 +132,7 @@ impl<P: Send + 'static> Impairment<P> {
             conditions,
             held,
             seed: AtomicU64::new(0x9E37_79B9_7F4A_7C15),
+            free: Mutex::new(Instant::now()),
         })
     }
 
@@ -138,7 +157,41 @@ impl<P: Send + 'static> Impairment<P> {
         if self.cut() || self.random() < self.conditions.loss {
             return;
         }
-        let due = Instant::now() + self.conditions.delay + self.conditions.jitter.mul_f64(self.random());
+        self.send_at(packet, Instant::now());
+    }
+
+    /// As [`Self::send`], for a packet of `bytes` that takes its turn on the
+    /// link.
+    fn queue(&self, packet: P, bytes: usize) {
+        let Some(kbps) = self.conditions.upload else {
+            return self.send(packet);
+        };
+        if self.cut() || self.random() < self.conditions.loss {
+            return;
+        }
+        let now = Instant::now();
+        #[allow(clippy::cast_precision_loss)] // a packet
+        let takes = Duration::from_secs_f64((bytes + HEADERS) as f64 * 8.0 / (kbps * 1000.0));
+        let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        let start = (*free).max(now);
+        if start - now > QUEUE {
+            return;
+        }
+        // Now and then a radio takes several tries for a packet, and what
+        // comes behind it waits: jitter that keeps the order.
+        let stall = if self.random() < STALLS {
+            self.conditions.jitter
+        } else {
+            Duration::ZERO
+        };
+        *free = start + takes + stall;
+        let due = *free + self.conditions.delay;
+        drop(free);
+        let _ = self.held.send((due, packet));
+    }
+
+    fn send_at(&self, packet: P, from: Instant) {
+        let due = from + self.conditions.delay + self.conditions.jitter.mul_f64(self.random());
         // The thread only stops when this is dropped.
         let _ = self.held.send((due, packet));
     }
@@ -205,7 +258,7 @@ impl Udp {
         match &self.test {
             None => self.socket.send_to(packet, to),
             Some(test) => {
-                test.send((packet.to_vec(), to));
+                test.queue((packet.to_vec(), to), packet.len());
                 Ok(packet.len())
             }
         }
@@ -233,26 +286,25 @@ impl Deref for Udp {
 /// The sending thread: sends each held packet when it is due, until the
 /// sender is gone.
 fn deliver<P>(held: &mpsc::Receiver<Held<P>>, send: &mut impl FnMut(P)) {
+    // In the order they are due: jitter can put a packet behind a later one,
+    // and nothing else does.
     let mut waiting: Vec<Held<P>> = Vec::new();
     loop {
         let now = Instant::now();
-        // Jitter can put a packet behind a later one: send all that are due.
-        let mut index = 0;
-        while index < waiting.len() {
-            if waiting[index].0 <= now {
-                let (_, packet) = waiting.swap_remove(index);
-                send(packet);
-            } else {
-                index += 1;
-            }
+        let due = waiting.partition_point(|(due, _)| *due <= now);
+        for (_, packet) in waiting.drain(..due) {
+            send(packet);
         }
-        let next = waiting.iter().map(|(due, _)| *due).min();
+        let next = waiting.first().map(|(due, _)| *due);
         let packet = match next {
             Some(due) => held.recv_timeout(due.saturating_duration_since(now)),
             None => held.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match packet {
-            Ok(packet) => waiting.push(packet),
+            Ok(packet) => {
+                let at = waiting.partition_point(|(due, _)| *due <= packet.0);
+                waiting.insert(at, packet);
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -278,6 +330,7 @@ fn parse(text: &str) -> Option<Conditions> {
         jitter: ms(jitter),
         loss: (loss / 100.0).clamp(0.0, 1.0),
         outage,
+        upload: numbers.next().flatten().filter(|&kbps| kbps > 0.0),
     })
 }
 
@@ -320,6 +373,7 @@ mod tests {
                 jitter: Duration::ZERO,
                 loss: 0.0,
                 outage: None,
+                upload: None,
             })
         );
         assert_eq!(
@@ -329,6 +383,7 @@ mod tests {
                 jitter: Duration::from_millis(10),
                 loss: 0.05,
                 outage: None,
+                upload: None,
             })
         );
         assert_eq!(parse("fast"), None);
@@ -353,12 +408,14 @@ mod tests {
             jitter: Duration::ZERO,
             loss: 0.0,
             outage: None,
+            upload: None,
         };
         let cut = Conditions {
             outage: Some(Outage {
                 from: Duration::ZERO,
                 length: Duration::from_secs(3600),
             }),
+            upload: None,
             ..calm
         };
         let mut buffer = [0u8; 16];
@@ -440,6 +497,7 @@ mod tests {
                 jitter: Duration::ZERO,
                 loss: 0.0,
                 outage: None,
+                upload: None,
             };
             let mut builder = ggrs::SessionBuilder::<Bare>::new()
                 .with_num_players(2)

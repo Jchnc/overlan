@@ -32,6 +32,9 @@ pub(crate) struct Prefs {
     pub(crate) diagnostics: bool,
     /// The one-time notice about diagnostics was seen.
     pub(crate) diagnostics_noticed: bool,
+    /// Overlan Play says more in its log and keeps pictures of shared games,
+    /// for the debug file.
+    pub(crate) debug: bool,
     /// Draw the subtle light effects.
     pub(crate) effects: bool,
 }
@@ -45,6 +48,7 @@ impl Default for Prefs {
             covers: true,
             diagnostics: true,
             diagnostics_noticed: false,
+            debug: false,
             effects: true,
         }
     }
@@ -114,6 +118,7 @@ mod tests {
             covers: false,
             diagnostics: false,
             diagnostics_noticed: true,
+            debug: true,
             effects: false,
         };
         prefs.save_to(&path).unwrap_or_else(|e| panic!("{e}"));
